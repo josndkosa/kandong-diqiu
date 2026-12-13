@@ -21,6 +21,20 @@ import type { City } from '@/data/types'
 
 const DEG = Math.PI / 180
 
+/* ================= hero 模式（首页大地球）参数 ================= */
+
+/** 星空粒子数：实验室页面 2600；首页大地球留出大片黑底，加密到 24000 */
+const LAB_STAR_COUNT = 2600
+const HERO_STAR_COUNT = 24000
+/** 窄屏断点（与首页 CSS 的 768px 断点保持一致） */
+const HERO_NARROW_WIDTH = 768
+/** 自转一圈的秒数 */
+const HERO_SPIN_PERIOD_S = 60
+/** 松手后多久恢复自转（毫秒） */
+const HERO_RESUME_DELAY_MS = 3000
+/** 恢复自转时的缓入时长（毫秒），避免突然启动 */
+const HERO_RAMP_MS = 1200
+
 /* ================= 贴图源（依次回退，全部失败才降级/报错） ================= */
 
 /** 昼面：NASA Blue Marble 类卫星贴图（three.js / three-globe 仓库内的 NASA 素材） */
@@ -219,8 +233,8 @@ interface WindsLayer {
 
 /* ================= 星空 ================= */
 
-function buildStars(scene: THREE.Scene, pixelRatio: number): THREE.Points {
-  const n = 2600
+function buildStars(scene: THREE.Scene, pixelRatio: number, count: number): THREE.Points {
+  const n = count
   const pos = new Float32Array(n * 3)
   const col = new Float32Array(n * 3)
   const size = new Float32Array(n)
@@ -587,12 +601,18 @@ const props = withDefaults(
     showWinds?: boolean
     /** 洋流（目前只有黑潮） */
     showCurrent?: boolean
+    /**
+     * 首页大地球模式（在挂载时生效）：只保留地球、云层、大气辉光与星空，
+     * 地球放大并偏右（窄屏居中在上半部），慢速自转，可拖动。
+     */
+    hero?: boolean
   }>(),
   {
     showClouds: true,
     showGraticule: false,
     showWinds: false,
     showCurrent: false,
+    hero: false,
   },
 )
 
@@ -669,6 +689,8 @@ interface GlobeRuntime {
   cleanups: Array<() => void>
   resizeObserver: ResizeObserver | null
   disposed: boolean
+  /** 本次挂载是否处于 hero 模式 */
+  hero: boolean
 }
 
 const view = {
@@ -688,6 +710,8 @@ let rafId = 0
 let alive = false
 /** 拖拽状态 */
 let drag: { id: number; x: number; y: number; sx: number; sy: number; moved: boolean } | null = null
+/** hero 模式：到了这个时刻（performance.now 时间轴）才恢复自转 */
+let heroResumeAt = 0
 
 const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
 const smooth = (a: number, b: number, x: number): number => {
@@ -703,12 +727,30 @@ function currentDeclination(): number {
 /* ================= 相机 ================= */
 
 /**
+ * hero 模式下地球在画面中的圆心与半径（像素）。
+ * 桌面：圆心在宽度 70% 处，直径约 90vh，并保证右侧不裁切、左缘不压到文字区；
+ * 窄屏（< 768px）：圆心在上半部正中，缩小到上半屏内。
+ */
+function heroFrame(runtime: GlobeRuntime): { cx: number; cy: number; radius: number } {
+  const { viewW: width, viewH: height } = runtime
+  if (width < HERO_NARROW_WIDTH) {
+    return { cx: width / 2, cy: height * 0.27, radius: Math.min(height * 0.23, width * 0.44) }
+  }
+  return { cx: width * 0.7, cy: height * 0.5, radius: Math.min(height * 0.45, width * 0.26) }
+}
+
+/**
  * 让半径 1.18（含大气层）的球体在视口里留边显示。
  * S0 里这一步还要避让左右两块面板，组件化后只要留边即可。
+ * hero 模式改为让地球轮廓半径恰好等于 heroFrame 给出的像素半径。
  */
 function computeFit(runtime: GlobeRuntime): number {
-  const sphereRadius = 1.18
   const vHalf = (runtime.camera.fov * DEG) / 2
+  if (runtime.hero) {
+    const tanAlpha = (2 * heroFrame(runtime).radius * Math.tan(vHalf)) / runtime.viewH
+    return Math.sqrt(1 + 1 / (tanAlpha * tanAlpha))
+  }
+  const sphereRadius = 1.18
   const hHalf = Math.atan(Math.tan(vHalf) * runtime.camera.aspect)
   const limit = Math.min(vHalf, hHalf) * 0.84
   return sphereRadius / Math.sin(limit)
@@ -725,6 +767,15 @@ function resize(): void {
   runtime.pixelRatio = runtime.renderer.getPixelRatio()
   runtime.renderer.setSize(width, height, false)
   runtime.camera.aspect = width / height
+  if (runtime.hero) {
+    // 平移主点，让球心落在 heroFrame 指定的位置
+    const frame = heroFrame(runtime)
+    runtime.camera.setViewOffset(width, height, width / 2 - frame.cx, height / 2 - frame.cy, width, height)
+    runtime.host.style.setProperty('--hero-cx', `${frame.cx}px`)
+    runtime.host.style.setProperty('--hero-cy', `${frame.cy}px`)
+  } else {
+    runtime.camera.clearViewOffset()
+  }
   runtime.camera.updateProjectionMatrix()
   view.fit = computeFit(runtime)
   const scale = (height * runtime.pixelRatio) / 2 / Math.tan((runtime.camera.fov * DEG) / 2)
@@ -1105,6 +1156,12 @@ function selectCurrent(): void {
 function bindEvents(runtime: GlobeRuntime): void {
   const canvas = runtime.canvas
 
+  // 事件坐标是视口坐标，拾取用的是相对宿主元素左上角的坐标（宿主不一定在视口原点）
+  const toLocal = (event: PointerEvent): { x: number; y: number } => {
+    const rect = runtime.host.getBoundingClientRect()
+    return { x: event.clientX - rect.left, y: event.clientY - rect.top }
+  }
+
   const onPointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return
     drag = {
@@ -1142,7 +1199,8 @@ function bindEvents(runtime: GlobeRuntime): void {
       applyHover(null)
       hideTip()
     } else {
-      updateHover(event.clientX, event.clientY)
+      const point = toLocal(event)
+      updateHover(point.x, point.y)
     }
   }
 
@@ -1150,14 +1208,16 @@ function bindEvents(runtime: GlobeRuntime): void {
     const current = drag
     if (!current || event.pointerId !== current.id) return
     drag = null
+    heroResumeAt = performance.now() + HERO_RESUME_DELAY_MS
     canvas.classList.remove('is-dragging')
+    const point = toLocal(event)
     if (!current.moved && event.type === 'pointerup') {
-      const hit = pickAt(event.clientX, event.clientY)
+      const hit = pickAt(point.x, point.y)
       if (hit && hit.kind === 'city') selectCity(hit.index)
       else if (hit && hit.kind === 'current') selectCurrent()
       else clearSelection()
     }
-    updateHover(event.clientX, event.clientY)
+    updateHover(point.x, point.y)
   }
 
   const onPointerLeave = (): void => {
@@ -1169,6 +1229,7 @@ function bindEvents(runtime: GlobeRuntime): void {
 
   const onWheel = (event: WheelEvent): void => {
     event.preventDefault()
+    heroResumeAt = performance.now() + HERO_RESUME_DELAY_MS
     const delta = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaY
     view.tZoom = clamp(view.tZoom * Math.exp(delta * 0.0012), 1.35 / view.fit, 2.6)
   }
@@ -1200,6 +1261,14 @@ function frame(now: number): void {
   runtime.lastTime = now
 
   updateCamera(dt)
+  if (runtime.hero) {
+    // 自转：拖动时停，松手 3 秒后缓入恢复；绕倾斜后的地轴旋转，星空与晨昏线不动
+    const since = now - heroResumeAt
+    if (!drag && since > 0) {
+      const ramp = clamp(since / HERO_RAMP_MS, 0, 1)
+      runtime.earthGroup.rotateY((dt * Math.PI * 2 * ramp) / HERO_SPIN_PERIOD_S)
+    }
+  }
   if (runtime.cloudMesh && props.showClouds) runtime.cloudMesh.rotation.y += dt * 0.012
   if (runtime.winds && props.showWinds) updateWindsLayer(runtime.winds, now / 1000)
   if (runtime.current && props.showCurrent) updateCurrentLayer(runtime.current, now / 1000)
@@ -1211,7 +1280,7 @@ function frame(now: number): void {
     }
   }
 
-  updateLabels()
+  if (!runtime.hero) updateLabels()
   runtime.renderer.render(runtime.scene, runtime.camera)
   rafId = requestAnimationFrame(frame)
 }
@@ -1303,7 +1372,7 @@ async function boot(): Promise<void> {
     return
   }
 
-  renderer.setClearColor(0x050914, 1)
+  renderer.setClearColor(props.hero ? 0x000000 : 0x050914, 1)
 
   const scene = new THREE.Scene()
   const camera = new THREE.PerspectiveCamera(30, 1, 0.15, 400)
@@ -1342,6 +1411,7 @@ async function boot(): Promise<void> {
     cleanups: [],
     resizeObserver: null,
     disposed: false,
+    hero: props.hero,
   }
   rt = runtime
 
@@ -1349,8 +1419,8 @@ async function boot(): Promise<void> {
   runtime.resizeObserver = new ResizeObserver(() => resize())
   runtime.resizeObserver.observe(host)
 
-  // 星空
-  buildStars(scene, runtime.pixelRatio)
+  // 星空（hero 模式加密）
+  buildStars(scene, runtime.pixelRatio, props.hero ? HERO_STAR_COUNT : LAB_STAR_COUNT)
 
   // 地轴倾斜 23.5°
   runtime.earthGroup.rotation.z = -AXIAL_TILT_DEG * DEG
@@ -1433,51 +1503,53 @@ async function boot(): Promise<void> {
   })
   runtime.earthGroup.add(new THREE.Mesh(new THREE.SphereGeometry(ATMO_RADIUS, 96, 48), atmoMat))
 
-  // 地轴线 + 铅垂参考线 + 倾角弧
-  const axis = new THREE.Mesh(
-    new THREE.CylinderGeometry(0.0034, 0.0034, 2.56, 8),
-    new THREE.MeshBasicMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.8 }),
-  )
-  runtime.earthGroup.add(axis)
+  if (!props.hero) {
+    // 地轴线 + 铅垂参考线 + 倾角弧
+    const axis = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.0034, 0.0034, 2.56, 8),
+      new THREE.MeshBasicMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.8 }),
+    )
+    runtime.earthGroup.add(axis)
 
-  const refLine = new THREE.Line(
-    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 1.0, 0), new THREE.Vector3(0, 1.3, 0)]),
-    new THREE.LineDashedMaterial({
-      color: 0x9fc4ff,
-      dashSize: 0.03,
-      gapSize: 0.03,
-      transparent: true,
-      opacity: 0.55,
-    }),
-  )
-  refLine.computeLineDistances()
-  scene.add(refLine)
+    const refLine = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 1.0, 0), new THREE.Vector3(0, 1.3, 0)]),
+      new THREE.LineDashedMaterial({
+        color: 0x9fc4ff,
+        dashSize: 0.03,
+        gapSize: 0.03,
+        transparent: true,
+        opacity: 0.55,
+      }),
+    )
+    refLine.computeLineDistances()
+    scene.add(refLine)
 
-  const arcPoints: THREE.Vector3[] = []
-  for (let angle = 0; angle <= AXIAL_TILT_DEG; angle += 1) {
-    arcPoints.push(new THREE.Vector3(Math.sin(angle * DEG) * 1.2, Math.cos(angle * DEG) * 1.2, 0))
+    const arcPoints: THREE.Vector3[] = []
+    for (let angle = 0; angle <= AXIAL_TILT_DEG; angle += 1) {
+      arcPoints.push(new THREE.Vector3(Math.sin(angle * DEG) * 1.2, Math.cos(angle * DEG) * 1.2, 0))
+    }
+    scene.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(arcPoints),
+        new THREE.LineBasicMaterial({ color: 0x9fc4ff, transparent: true, opacity: 0.7 }),
+      ),
+    )
+
+    // 经纬网 / 洋流 / 信风
+    runtime.graticule = buildGraticule(runtime.earthGroup, props.showGraticule)
+    const kuroshio = findCurrent('kuroshio')
+    if (kuroshio) runtime.current = buildCurrentLayer(kuroshio.path, runtime.earthGroup, props.showCurrent)
+    runtime.winds = buildWindsLayer(runtime.earthGroup, props.showWinds)
+
+    buildLabels(runtime)
   }
-  scene.add(
-    new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(arcPoints),
-      new THREE.LineBasicMaterial({ color: 0x9fc4ff, transparent: true, opacity: 0.7 }),
-    ),
-  )
-
-  // 经纬网 / 洋流 / 信风
-  runtime.graticule = buildGraticule(runtime.earthGroup, props.showGraticule)
-  const kuroshio = findCurrent('kuroshio')
-  if (kuroshio) runtime.current = buildCurrentLayer(kuroshio.path, runtime.earthGroup, props.showCurrent)
-  runtime.winds = buildWindsLayer(runtime.earthGroup, props.showWinds)
-
-  buildLabels(runtime)
   bindEvents(runtime)
   applyLayers()
   applyCurrentHighlight()
 
   runtime.lastTime = performance.now()
   runtime.renderer.render(runtime.scene, runtime.camera)
-  updateLabels()
+  if (!runtime.hero) updateLabels()
   rafId = requestAnimationFrame(frame)
   status.value = 'ready'
 
@@ -1559,21 +1631,23 @@ defineExpose({ resetView })
 </script>
 
 <template>
-  <div ref="hostRef" class="globe">
+  <div ref="hostRef" class="globe" :class="{ 'is-hero': hero }">
     <canvas ref="canvasRef" class="globe__canvas" tabindex="-1"></canvas>
     <div ref="labelsRef" class="globe__labels"></div>
     <div ref="tipRef" class="globe__tip"></div>
 
     <div v-if="status !== 'ready'" class="globe__overlay" :class="{ 'is-error': status === 'error' }">
-      <template v-if="status === 'loading'">
-        <div class="globe__spinner"></div>
-        <p class="globe__overlay-text">{{ loadingText }}</p>
-      </template>
-      <template v-else>
-        <p class="globe__overlay-title">{{ errorTitle }}</p>
-        <pre class="globe__overlay-detail">{{ errorDetail }}</pre>
-        <button class="globe__retry" type="button" @click="boot">重试</button>
-      </template>
+      <div class="globe__overlay-box">
+        <template v-if="status === 'loading'">
+          <div class="globe__spinner"></div>
+          <p class="globe__overlay-text">{{ loadingText }}</p>
+        </template>
+        <template v-else>
+          <p class="globe__overlay-title">{{ errorTitle }}</p>
+          <pre class="globe__overlay-detail">{{ errorDetail }}</pre>
+          <button class="globe__retry" type="button" @click="boot">重试</button>
+        </template>
+      </div>
     </div>
 
     <ul v-if="warnings.length" class="globe__warnings">
@@ -1589,6 +1663,39 @@ defineExpose({ resetView })
   height: 100%;
   overflow: hidden;
   background: var(--color-bg);
+}
+
+/* ---------- hero 模式（首页大地球）：纯黑底，加载/报错信息跟随球心 ---------- */
+.globe.is-hero {
+  background: #000;
+}
+
+.globe__overlay-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 100%;
+}
+
+.globe.is-hero .globe__overlay {
+  background: transparent;
+}
+
+.globe.is-hero .globe__overlay-box {
+  position: absolute;
+  left: var(--hero-cx, 50%);
+  top: var(--hero-cy, 50%);
+  width: min(520px, 86vw);
+  transform: translate(-50%, -50%);
+}
+
+.globe.is-hero .globe__warnings {
+  left: auto;
+  right: var(--space-4);
+  bottom: var(--space-3);
+  max-width: min(340px, 70vw);
+  text-align: right;
 }
 
 .globe__canvas {
