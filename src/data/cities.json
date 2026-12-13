@@ -1,0 +1,10 @@
+{
+  "_note": "城市基础数据。经纬度为教学用近似值（取城市中心，保留 1 位小数），用于昼夜长短与地方时演示，不作为精确定位使用。新增城市请补齐 id / name / lat / lon 四个字段。",
+  "items": [
+    { "id": "beijing", "name": "北京", "lat": 39.9, "lon": 116.4 },
+    { "id": "guangzhou", "name": "广州", "lat": 23.1, "lon": 113.3 },
+    { "id": "singapore", "name": "新加坡", "lat": 1.3, "lon": 103.8 },
+    { "id": "sydney", "name": "悉尼", "lat": -33.9, "lon": 151.2 },
+    { "id": "reykjavik", "name": "雷克雅未克", "lat": 64.1, "lon": -21.9 }
+  ]
+}

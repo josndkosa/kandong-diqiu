@@ -1,0 +1,14 @@
+# 依赖与构建产物
+node_modules
+dist
+dist-ssr
+*.local
+
+# 系统 / 编辑器
+.DS_Store
+.idea/
+*.iml
+
+# 本地工具与验收截图（不入库）
+.trae-html-share-packages/
+.screenshots/

@@ -1,0 +1,236 @@
+/**
+ * useSolar —— 太阳几何相关的全部公式与派生量
+ *
+ * 公式来源（均为高中地理教材 / 基础天文的标准近似式，非真实历表）：
+ *
+ * 1) 太阳直射点纬度 δ = arcsin(sin ε · sin λ)
+ *    ε 为黄赤交角（本模型取 23.44°，即 23°26′），λ 为太阳黄经。
+ *    来源：《天文学教程》太阳赤纬公式；与 NOAA Solar Calculator 中
+ *    “solar declination” 的定义一致（此处不含时差等微小修正项）。
+ *
+ * 2) 昼长：cos H₀ = -tan φ · tan δ，昼长 T = 2H₀ / 15°
+ *    φ 为地理纬度，H₀ 为半昼弧时角（度）。当 -tanφ·tanδ ≤ -1 时为极昼（24h），
+ *    ≥ 1 时为极夜（0h）。
+ *    来源：人教版普通高中教科书《地理》必修第一册 “昼夜长短的变化”。
+ *
+ * 3) 太阳黄经 λ 与日期的关系：按春分(3/21, λ=0°)、夏至(6/21, λ=90°)、
+ *    秋分(9/23, λ=180°)、冬至(12/21, λ=270°) 四个节气锚点做分段线性插值。
+ *    这是教材级近似，误差在 1° 量级，足以支撑课堂演示，但不用于专业计算。
+ *
+ * 4) 晨昏线：地球上昼夜半球的分界线，是过球心、法线方向为太阳方向
+ *    （见 sunDirection）的大圆。某地是否白昼，等价于该地表面法线与
+ *    太阳方向的点积 > 0。
+ *
+ * 5) 模型时刻固定为北京时间 12:00，因此太阳直射 120°E 经线
+ *    （见 SUBSOLAR_LON_DEG），地方时按经度差 15°/h 推算。
+ */
+import { computed, toValue, type ComputedRef, type MaybeRefOrGetter } from 'vue'
+
+/** 黄赤交角 ε，用于天文计算（23°26′ ≈ 23.44°） */
+export const OBLIQUITY_DEG = 23.44
+
+/** 地轴倾角，用于画面倾斜（教材取 23.5°） */
+export const AXIAL_TILT_DEG = 23.5
+
+/** 模型时刻对应的太阳直射经线：北京时间 12:00 → 120°E */
+export const SUBSOLAR_LON_DEG = 120
+
+/** 模型使用的回归年长度（天） */
+export const DAYS_IN_YEAR = 365
+
+const DEG = Math.PI / 180
+
+/** 节气锚点：[一年中的第几天, 太阳黄经（度）] */
+const SOLSTICE_ANCHORS: ReadonlyArray<readonly [number, number]> = [
+  [80, 0], // 春分 3/21
+  [172, 90], // 夏至 6/21
+  [266, 180], // 秋分 9/23
+  [355, 270], // 冬至 12/21
+  [445, 360], // 次年春分（用于跨年插值）
+]
+
+/** 四季名称（北半球） */
+export type SeasonName = '春季' | '夏季' | '秋季' | '冬季'
+
+/** 三维向量（与 three.js 世界坐标同构，避免纯计算层依赖 three） */
+export interface Vec3 {
+  x: number
+  y: number
+  z: number
+}
+
+/** 经纬度（单位：度，纬度北正南负，经度东正西负） */
+export interface LatLon {
+  lat: number
+  lon: number
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, v))
+}
+
+/**
+ * 取日期在一年中的序号（1..365），按本地日历日计算，不受时区偏移影响。
+ */
+export function dayOfYear(date: Date): number {
+  const start = Date.UTC(date.getFullYear(), 0, 1)
+  const current = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate())
+  return clamp(Math.floor((current - start) / 86400000) + 1, 1, DAYS_IN_YEAR)
+}
+
+/**
+ * 太阳黄经 λ（度，0..360）。
+ * 公式来源见文件头第 3 条：四节气锚点分段线性插值。
+ */
+export function eclipticLongitude(doy: number): number {
+  const d = doy < SOLSTICE_ANCHORS[0][0] ? doy + DAYS_IN_YEAR : doy
+  for (let i = 0; i < SOLSTICE_ANCHORS.length - 1; i++) {
+    const [d0, l0] = SOLSTICE_ANCHORS[i]
+    const [d1, l1] = SOLSTICE_ANCHORS[i + 1]
+    if (d <= d1) return l0 + ((l1 - l0) * (d - d0)) / (d1 - d0)
+  }
+  return 360
+}
+
+/**
+ * 太阳直射点纬度 δ（度，北正南负），δ = arcsin(sin ε · sin λ)。
+ * 公式来源见文件头第 1 条。
+ */
+export function solarDeclination(doy: number): number {
+  return Math.asin(Math.sin(OBLIQUITY_DEG * DEG) * Math.sin(eclipticLongitude(doy) * DEG)) / DEG
+}
+
+/**
+ * 指定纬度的昼长（小时，0..24）。
+ * 公式来源见文件头第 2 条：cos H₀ = -tan φ · tan δ，T = 2H₀ / 15°。
+ */
+export function dayLengthHours(latDeg: number, declDeg: number): number {
+  const cosH = -Math.tan(latDeg * DEG) * Math.tan(declDeg * DEG)
+  if (cosH <= -1) return 24 // 极昼
+  if (cosH >= 1) return 0 // 极夜
+  return (2 * Math.acos(cosH)) / DEG / 15
+}
+
+/**
+ * 经纬度 → 球面单位向量（半径为 r）。
+ *
+ * 坐标约定：与 three.js SphereGeometry 的等距圆柱贴图 UV 对齐，
+ * 经度 0° 指向 +X，经度 90°E 指向 -Z，北极指向 +Y。
+ */
+export function latLonToVector(latDeg: number, lonDeg: number, r = 1): Vec3 {
+  const phi = (lonDeg + 180) * DEG
+  const theta = (90 - latDeg) * DEG
+  const sinTheta = Math.sin(theta)
+  return {
+    x: -r * Math.cos(phi) * sinTheta,
+    y: r * Math.cos(theta),
+    z: r * Math.sin(phi) * sinTheta,
+  }
+}
+
+/**
+ * 太阳方向单位向量（地球本地坐标）。
+ * 该向量就是晨昏线所在大圆的法线：法线与太阳方向点积 > 0 的一侧为昼半球。
+ * 公式来源见文件头第 4 条。
+ */
+export function sunDirection(declDeg: number, subsolarLonDeg: number = SUBSOLAR_LON_DEG): Vec3 {
+  return latLonToVector(declDeg, subsolarLonDeg, 1)
+}
+
+/** 太阳方向与某地表面法线的点积（> 0 即白昼），用于判断昼夜 */
+export function sunDot(latDeg: number, lonDeg: number, declDeg: number): number {
+  const sun = sunDirection(declDeg)
+  const p = latLonToVector(latDeg, lonDeg, 1)
+  return p.x * sun.x + p.y * sun.y + p.z * sun.z
+}
+
+/** 某地在该日期是否处于白昼 */
+export function isDaytime(latDeg: number, lonDeg: number, declDeg: number): boolean {
+  return sunDot(latDeg, lonDeg, declDeg) > 0
+}
+
+/**
+ * 地方时（小时，0..24）。模型时刻为北京时间 12:00，太阳直射 120°E，
+ * 经度每差 15° 相差 1 小时。见文件头第 5 条。
+ */
+export function localSolarTimeHours(lonDeg: number, subsolarLonDeg: number = SUBSOLAR_LON_DEG): number {
+  const t = 12 + (lonDeg - subsolarLonDeg) / 15
+  return ((t % 24) + 24) % 24
+}
+
+/** 由太阳黄经判断北半球季节 */
+export function seasonOf(doy: number): SeasonName {
+  const lambda = eclipticLongitude(doy)
+  if (lambda < 90) return '春季'
+  if (lambda < 180) return '夏季'
+  if (lambda < 270) return '秋季'
+  return '冬季'
+}
+
+/* ================= 显示格式化（纯展示，不含新公式） ================= */
+
+/** 日期 → “6月21日” */
+export function formatDate(date: Date): string {
+  return `${date.getMonth() + 1}月${date.getDate()}日`
+}
+
+/** 纬度 → “北纬 39.9°” / “赤道 0.0°” */
+export function formatLatitude(latDeg: number): string {
+  if (Math.abs(latDeg) < 0.05) return '赤道 0.0°'
+  return `${latDeg > 0 ? '北纬 ' : '南纬 '}${Math.abs(latDeg).toFixed(1)}°`
+}
+
+/** 昼长小时数 → “13小时05分（极昼/极夜）” */
+export function formatDayLength(hours: number): string {
+  const minutes = Math.round(hours * 60)
+  if (minutes >= 1440) return '24小时00分（极昼）'
+  if (minutes <= 0) return '0小时00分（极夜）'
+  const h = Math.floor(minutes / 60)
+  const m = minutes % 60
+  return `${h}小时${String(m).padStart(2, '0')}分`
+}
+
+/** 小时数 → “08:30” */
+export function formatClock(hours: number): string {
+  const minutes = Math.round((((hours % 24) + 24) % 24) * 60) % 1440
+  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`
+}
+
+/* ================= 响应式封装 ================= */
+
+export interface SolarState {
+  /** 一年中的第几天 */
+  doy: ComputedRef<number>
+  /** 太阳直射点纬度（度） */
+  declination: ComputedRef<number>
+  /** 北半球季节 */
+  season: ComputedRef<SeasonName>
+  /** 太阳方向（晨昏线法线） */
+  sun: ComputedRef<Vec3>
+  /** 指定纬度在该日期的昼长（小时） */
+  dayLengthAt: (latDeg: number) => number
+  /** 指定经纬度在该日期是否白昼 */
+  isDaytimeAt: (latDeg: number, lonDeg: number) => boolean
+  /** 指定经度的地方时（小时） */
+  localTimeAt: (lonDeg: number) => number
+}
+
+/**
+ * 把当前日期包装成一组响应式派生量，供页面与地球组件共用。
+ */
+export function useSolar(date: MaybeRefOrGetter<Date>): SolarState {
+  const doy = computed(() => dayOfYear(toValue(date)))
+  const declination = computed(() => solarDeclination(doy.value))
+  const season = computed(() => seasonOf(doy.value))
+  const sun = computed(() => sunDirection(declination.value))
+
+  return {
+    doy,
+    declination,
+    season,
+    sun,
+    dayLengthAt: (latDeg: number) => dayLengthHours(latDeg, declination.value),
+    isDaytimeAt: (latDeg: number, lonDeg: number) => isDaytime(latDeg, lonDeg, declination.value),
+    localTimeAt: (lonDeg: number) => localSolarTimeHours(lonDeg),
+  }
+}

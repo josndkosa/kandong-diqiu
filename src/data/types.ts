@@ -1,0 +1,53 @@
+/**
+ * 内容数据接口定义
+ *
+ * 所有 JSON 数据文件在 src/data/ 下，由 index.ts 导入并断言成这里的类型。
+ * JSON 字段名字写错、类型写错（例如把 lat 写成字符串）都会在编译期报错。
+ */
+
+/** 城市 */
+export interface City {
+  /** 稳定 id，用于选中态与进度记录 */
+  id: string
+  /** 显示名称 */
+  name: string
+  /** 纬度（度，北正南负） */
+  lat: number
+  /** 经度（度，东正西负） */
+  lon: number
+}
+
+/** 洋流性质：暖流 / 寒流 */
+export type CurrentKind = 'warm' | 'cold'
+
+/** 洋流 */
+export interface OceanCurrent {
+  /** 稳定 id */
+  id: string
+  /** 显示名称 */
+  name: string
+  /** 别名，例如“日本暖流” */
+  alias?: string
+  /** 暖流 / 寒流 */
+  kind: CurrentKind
+  /** 路径点，每项为 [经度, 纬度]，自上游到下游排列 */
+  path: number[][]
+  /** 一句话描述流向 */
+  summary: string
+  /** 对沿岸气候的影响 */
+  climateEffect: string
+}
+
+/** cities.json 文件结构 */
+export interface CitiesFile {
+  /** 数据说明（JSON 不支持注释，说明写在 _note 字段里） */
+  _note: string
+  items: City[]
+}
+
+/** currents.json 文件结构 */
+export interface CurrentsFile {
+  /** 数据说明（JSON 不支持注释，说明写在 _note 字段里） */
+  _note: string
+  items: OceanCurrent[]
+}

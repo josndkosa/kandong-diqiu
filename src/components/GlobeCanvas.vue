@@ -1,0 +1,1853 @@
+<script lang="ts">
+/**
+ * 共用 3D 地球组件
+ *
+ * 由 S0 原型（prototype/s0.html）迁移而来，保留：
+ * 真实昼/夜贴图混合、云层、大气辉光、星空、地轴倾斜 23.5°、拖转与缩放。
+ *
+ * 组件只负责“画地球 + 抛事件”，不做教学面板；所有天文公式在
+ * src/composables/useSolar.ts，城市/洋流内容在 src/data/。
+ */
+import * as THREE from 'three'
+import {
+  AXIAL_TILT_DEG,
+  SUBSOLAR_LON_DEG,
+  latLonToVector,
+  solarDeclination,
+  dayOfYear,
+} from '@/composables/useSolar'
+import { cities, findCurrent } from '@/data'
+import type { City } from '@/data/types'
+
+const DEG = Math.PI / 180
+
+/* ================= 贴图源（依次回退，全部失败才降级/报错） ================= */
+
+/** 昼面：NASA Blue Marble 类卫星贴图（three.js / three-globe 仓库内的 NASA 素材） */
+const DAY_TEXTURE_SOURCES: readonly string[] = [
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_atmos_2048.jpg',
+  'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_atmos_2048.jpg',
+  'https://registry.npmmirror.com/three-globe/2.31.1/files/example/img/earth-blue-marble.jpg',
+  'https://unpkg.com/three-globe@2.31.1/example/img/earth-blue-marble.jpg',
+  'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=BlueMarble_ShadedRelief_Bathymetry&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=2048&HEIGHT=1024&FORMAT=image/jpeg',
+  'https://upload.wikimedia.org/wikipedia/commons/c/cd/Land_ocean_ice_2048.jpg',
+]
+
+/** 夜面：城市灯光贴图 */
+const NIGHT_TEXTURE_SOURCES: readonly string[] = [
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_lights_2048.png',
+  'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_lights_2048.png',
+  'https://registry.npmmirror.com/three-globe/2.31.1/files/example/img/earth-night.jpg',
+  'https://unpkg.com/three-globe@2.31.1/example/img/earth-night.jpg',
+]
+
+/** 云层 */
+const CLOUD_TEXTURE_SOURCES: readonly string[] = [
+  'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_clouds_1024.png',
+  'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_clouds_1024.png',
+]
+
+/* ================= 着色器（沿用 S0） ================= */
+
+const EARTH_VERT = /* glsl */ `
+varying vec2 vUv;
+varying vec3 vN;
+varying vec3 vNv;
+varying vec3 vPv;
+void main() {
+  vUv = uv;
+  vN = normalize(normal);
+  vNv = normalize(normalMatrix * normal);
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vPv = mv.xyz;
+  gl_Position = projectionMatrix * mv;
+}`
+
+const EARTH_FRAG = /* glsl */ `
+uniform sampler2D dayMap;
+uniform sampler2D nightMap;
+uniform float uNight;
+uniform vec3 uSun;
+varying vec2 vUv;
+varying vec3 vN;
+varying vec3 vNv;
+varying vec3 vPv;
+void main() {
+  vec3 N = normalize(vN);
+  float d = dot(N, uSun);
+  vec3 day = texture2D(dayMap, vUv).rgb;
+  vec3 lights = texture2D(nightMap, vUv).rgb;
+  float dayAmt = smoothstep(-0.10, 0.16, d);            // 晨昏线处平滑过渡
+  vec3 dayCol = day * (0.34 + 0.92 * pow(clamp(d, 0.0, 1.0), 0.75));
+  dayCol = 1.0 - exp(-dayCol * 1.55);
+  vec3 nightCol = vec3(0.006, 0.011, 0.026) + day * 0.05; // 夜面贴图缺失时的暗色夜面
+  nightCol += pow(lights, vec3(0.9)) * vec3(2.1, 1.75, 1.2) * uNight;
+  vec3 col = mix(nightCol, dayCol, dayAmt);
+  float tw = exp(-pow((d - 0.01) / 0.11, 2.0));
+  col += vec3(0.34, 0.14, 0.04) * tw * 0.22;              // 晨昏线附近微弱暖色
+  float fres = pow(1.0 - clamp(dot(normalize(vNv), normalize(-vPv)), 0.0, 1.0), 2.6);
+  col += vec3(0.16, 0.40, 0.90) * fres * (0.06 + 0.50 * dayAmt);
+  gl_FragColor = vec4(col, 1.0);
+  #include <colorspace_fragment>
+}`
+
+const ATMO_FRAG = /* glsl */ `
+uniform vec3 uSun;
+uniform float uK;
+uniform vec3 uColor;
+varying vec3 vN;
+varying vec3 vNv;
+void main() {
+  float f = clamp(-normalize(vNv).z * uK, 0.0, 1.0);       // 0 = 光晕外缘，1 = 地球边缘
+  float sunAmt = smoothstep(-0.45, 0.35, dot(normalize(vN), uSun));
+  float a = pow(f, 2.6) * (0.20 + 0.80 * sunAmt);
+  gl_FragColor = vec4(uColor * a, 1.0);
+  #include <colorspace_fragment>
+}`
+
+const CLOUD_FRAG = /* glsl */ `
+uniform sampler2D cloudMap;
+uniform vec3 uSun;
+varying vec2 vUv;
+varying vec3 vN;
+void main() {
+  vec4 c = texture2D(cloudMap, vUv);
+  float a = c.a < 0.999 ? c.a : dot(c.rgb, vec3(0.3333));  // 兼容带透明通道 / 灰度两种云图
+  float lit = smoothstep(-0.12, 0.30, dot(normalize(vN), uSun));
+  gl_FragColor = vec4(vec3(0.05 + 0.95 * lit), a * 0.9 * (0.30 + 0.70 * lit));
+  #include <colorspace_fragment>
+}`
+
+const POINT_VERT = /* glsl */ `
+attribute vec3 aColor;
+attribute float aSize;
+attribute float aAlpha;
+uniform float uScale;
+uniform float uMode;                                       // uMode: 1 = 透视缩放（世界单位），0 = 像素
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  gl_PointSize = uMode > 0.5 ? max(1.5, aSize * uScale / -mv.z) : aSize;
+  vColor = aColor;
+  vAlpha = aAlpha;
+  if (uMode > 0.5) {                                       // 贴近球体边缘的粒子渐隐，避免在轮廓外堆积
+    vec3 n = normalize(mat3(modelMatrix) * position);
+    vec3 toCam = normalize(cameraPosition - (modelMatrix * vec4(position, 1.0)).xyz);
+    vAlpha *= smoothstep(0.08, 0.36, dot(n, toCam));
+  }
+}`
+
+const POINT_FRAG = /* glsl */ `
+varying vec3 vColor;
+varying float vAlpha;
+void main() {
+  float r = length(gl_PointCoord - 0.5) * 2.0;
+  float a = smoothstep(1.0, 0.0, r);
+  gl_FragColor = vec4(vColor * (a * a * vAlpha), 1.0);
+  #include <colorspace_fragment>
+}`
+
+/* ================= 绘制用的小工具 ================= */
+
+/** 经纬度 → three.js 向量（半径 r） */
+function llVec(lat: number, lon: number, r = 1): THREE.Vector3 {
+  const v = latLonToVector(lat, lon, r)
+  return new THREE.Vector3(v.x, v.y, v.z)
+}
+
+function makePointMaterial(mode: 0 | 1): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    uniforms: { uScale: { value: 500 }, uMode: { value: mode } },
+    vertexShader: POINT_VERT,
+    fragmentShader: POINT_FRAG,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  })
+}
+
+/** 绘制纬线标签用的贴图名称（同时用于悬停提示） */
+const PARALLELS = [
+  { lat: 66.5, name: '北极圈 · 北纬 66.5°', cls: '' },
+  { lat: 60, name: '北纬 60°', cls: '' },
+  { lat: 30, name: '北纬 30°', cls: '' },
+  { lat: 23.5, name: '北回归线 · 北纬 23.5°', cls: 'gold' },
+  { lat: 0, name: '赤道 · 0°', cls: '' },
+  { lat: -23.5, name: '南回归线 · 南纬 23.5°', cls: 'gold' },
+  { lat: -30, name: '南纬 30°', cls: '' },
+  { lat: -60, name: '南纬 60°', cls: '' },
+  { lat: -66.5, name: '南极圈 · 南纬 66.5°', cls: '' },
+] as const
+
+interface CurrentParticle {
+  phase: number
+  speed: number
+  off: number
+  bright: number
+}
+
+interface CurrentLayer {
+  group: THREE.Group
+  core: THREE.Mesh
+  glow: THREE.Mesh
+  geo: THREE.BufferGeometry
+  parts: CurrentParticle[]
+  lut: THREE.Vector3[]
+  k: number
+  ds: number
+  n: number
+  /** 抽样点（球面单位向量 + 屏幕坐标），用于点击拾取 */
+  screen: Array<{ p: THREE.Vector3; x: number; y: number; vis: boolean }>
+}
+
+interface WindsLayer {
+  points: THREE.Points
+  geo: THREE.BufferGeometry
+  n: number
+  k: number
+  ds: number
+  lat0: Float32Array
+  dlat: Float32Array
+  lon0: Float32Array
+  dlon: Float32Array
+  phase: Float32Array
+  speed: Float32Array
+  bright: Float32Array
+}
+
+/* ================= 星空 ================= */
+
+function buildStars(scene: THREE.Scene, pixelRatio: number): THREE.Points {
+  const n = 2600
+  const pos = new Float32Array(n * 3)
+  const col = new Float32Array(n * 3)
+  const size = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const u = Math.random() * 2 - 1
+    const a = Math.random() * Math.PI * 2
+    const s = Math.sqrt(1 - u * u)
+    pos[i * 3] = 150 * s * Math.cos(a)
+    pos[i * 3 + 1] = 150 * u
+    pos[i * 3 + 2] = 150 * s * Math.sin(a)
+    const b = 0.12 + Math.pow(Math.random(), 2.4) * 0.88
+    const tint = Math.random()
+    col[i * 3] = b * (0.8 + 0.2 * tint)
+    col[i * 3 + 1] = b * 0.9
+    col[i * 3 + 2] = b * (1.0 - 0.14 * tint)
+    size[i] = (1.1 + Math.pow(Math.random(), 3) * 2.4) * pixelRatio
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1))
+  const mat = makePointMaterial(0)
+  mat.depthTest = false
+  const stars = new THREE.Points(geo, mat)
+  stars.frustumCulled = false
+  stars.renderOrder = -10
+  scene.add(stars)
+  return stars
+}
+
+/* ================= 经纬网 ================= */
+
+/** 沿某条纬线生成一条细带（比 Line 更容易看清） */
+function buildParallelRibbon(lat: number, color: number, dashed: boolean, halfWidth: number): THREE.Mesh {
+  const R = 1.004
+  const pos: number[] = []
+  const idx: number[] = []
+  let n = 0
+  for (let lon = -180; lon < 180; lon += 1) {
+    if (dashed && (lon + 180) % 8 >= 5) continue
+    const a = llVec(lat - halfWidth, lon, R)
+    const b = llVec(lat + halfWidth, lon, R)
+    const c = llVec(lat - halfWidth, lon + 1, R)
+    const d = llVec(lat + halfWidth, lon + 1, R)
+    pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z)
+    idx.push(n, n + 1, n + 2, n + 2, n + 1, n + 3)
+    n += 4
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setIndex(idx)
+  return new THREE.Mesh(
+    geo,
+    new THREE.MeshBasicMaterial({
+      color,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+    }),
+  )
+}
+
+function buildGraticule(earthGroup: THREE.Group, visible: boolean): THREE.Group {
+  const group = new THREE.Group()
+  const R = 1.003
+  const pts: THREE.Vector3[] = []
+  for (let lon = -180; lon < 180; lon += 30) {
+    for (let lat = -90; lat < 90; lat += 3) {
+      pts.push(llVec(lat, lon, R), llVec(lat + 3, lon, R))
+    }
+  }
+  for (const la of [-60, -30, 30, 60]) {
+    for (let lon = -180; lon < 180; lon += 3) {
+      pts.push(llVec(la, lon, R), llVec(la, lon + 3, R))
+    }
+  }
+  group.add(
+    new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(pts),
+      new THREE.LineBasicMaterial({ color: 0x9cc8ff, transparent: true, opacity: 0.24, depthWrite: false }),
+    ),
+  )
+  group.add(buildParallelRibbon(0, 0x5fe3ff, false, 0.21))
+  group.add(buildParallelRibbon(23.5, 0xffcf5a, true, 0.2))
+  group.add(buildParallelRibbon(-23.5, 0xffcf5a, true, 0.2))
+  group.add(buildParallelRibbon(66.5, 0xa9dcff, true, 0.2))
+  group.add(buildParallelRibbon(-66.5, 0xa9dcff, true, 0.2))
+  group.visible = visible
+  earthGroup.add(group)
+  return group
+}
+
+/* ================= 洋流层 ================= */
+
+const _curA = new THREE.Vector3()
+const _curB = new THREE.Vector3()
+const _curN = new THREE.Vector3()
+const _curT = new THREE.Vector3()
+
+function buildCurrentLayer(path: number[][], earthGroup: THREE.Group, visible: boolean): CurrentLayer {
+  const group = new THREE.Group()
+  const points = path.map(([lon, lat]) => llVec(lat, lon, 1.008))
+  const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5)
+
+  const core = new THREE.Mesh(
+    new THREE.TubeGeometry(curve, 240, 0.0042, 8, false),
+    new THREE.MeshBasicMaterial({ color: 0xff5a4d }),
+  )
+  const glow = new THREE.Mesh(
+    new THREE.TubeGeometry(curve, 240, 0.013, 8, false),
+    new THREE.MeshBasicMaterial({
+      color: 0xff3b2f,
+      transparent: true,
+      opacity: 0.26,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    }),
+  )
+  group.add(core)
+  group.add(glow)
+
+  // 沿路径流动的粒子
+  const N = 120
+  const K = 8
+  const DS = 0.009
+  const lut = curve.getSpacedPoints(511)
+  const pos = new Float32Array(N * K * 3)
+  const col = new Float32Array(N * K * 3)
+  const size = new Float32Array(N * K)
+  const alpha = new Float32Array(N * K)
+  const head = new THREE.Color(0xffb08f)
+  const tail = new THREE.Color(0xff3b2f)
+  const tmp = new THREE.Color()
+  const parts: CurrentParticle[] = []
+  for (let i = 0; i < N; i++) {
+    parts.push({
+      phase: Math.random(),
+      speed: 1 / (6.5 + Math.random() * 2.5),
+      off: (Math.random() - 0.5) * 0.016,
+      bright: 0.6 + Math.random() * 0.4,
+    })
+    for (let k = 0; k < K; k++) {
+      tmp.copy(head).lerp(tail, k / (K - 1))
+      col[(i * K + k) * 3] = tmp.r
+      col[(i * K + k) * 3 + 1] = tmp.g
+      col[(i * K + k) * 3 + 2] = tmp.b
+      size[i * K + k] = 0.019 - 0.008 * (k / (K - 1))
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1))
+  const particlePoints = new THREE.Points(geo, makePointMaterial(1))
+  particlePoints.scale.setScalar(1.014)
+  particlePoints.frustumCulled = false
+  group.add(particlePoints)
+
+  group.visible = visible
+  earthGroup.add(group)
+
+  return {
+    group,
+    core,
+    glow,
+    geo,
+    parts,
+    lut,
+    k: K,
+    ds: DS,
+    n: N,
+    screen: curve.getSpacedPoints(200).map((p) => ({ p: p.clone().normalize(), x: 0, y: 0, vis: false })),
+  }
+}
+
+function updateCurrentLayer(layer: CurrentLayer, time: number): void {
+  const last = layer.lut.length - 1
+  const pos = layer.geo.getAttribute('position') as THREE.BufferAttribute
+  const alpha = layer.geo.getAttribute('aAlpha') as THREE.BufferAttribute
+  const posArr = pos.array as Float32Array
+  const alphaArr = alpha.array as Float32Array
+  const { k: K, ds: DS, n: N } = layer
+  for (let i = 0; i < N; i++) {
+    const part = layer.parts[i]
+    const s = (part.phase + time * part.speed) % 1
+    for (let k = 0; k < K; k++) {
+      const j = i * K + k
+      const sk = s - k * DS
+      if (sk < 0) {
+        alphaArr[j] = 0
+        continue
+      }
+      const f = sk * last
+      const i0 = Math.floor(f)
+      const i1 = Math.min(last, i0 + 1)
+      _curA.copy(layer.lut[i0]).lerp(layer.lut[i1], f - i0)
+      _curN.copy(_curA).normalize()
+      _curT.copy(layer.lut[i1]).sub(layer.lut[i0])
+      _curB.crossVectors(_curN, _curT).normalize()
+      _curA.addScaledVector(_curB, part.off).normalize()
+      posArr[j * 3] = _curA.x
+      posArr[j * 3 + 1] = _curA.y
+      posArr[j * 3 + 2] = _curA.z
+      alphaArr[j] = part.bright * Math.min(1, sk / 0.05) * Math.min(1, (1 - sk) / 0.08) * (1 - k / K)
+    }
+  }
+  pos.needsUpdate = true
+  alpha.needsUpdate = true
+}
+
+/* ================= 信风层 ================= */
+
+function buildWindsLayer(earthGroup: THREE.Group, visible: boolean): WindsLayer {
+  // 北半球东北信风（自东北向西南）、南半球东南信风（自东南向西北），向赤道汇聚并向西
+  const N = 1300
+  const K = 24
+  const DS = 0.003
+  const lat0 = new Float32Array(N)
+  const dlat = new Float32Array(N)
+  const lon0 = new Float32Array(N)
+  const dlon = new Float32Array(N)
+  const phase = new Float32Array(N)
+  const speed = new Float32Array(N)
+  const bright = new Float32Array(N)
+  const pos = new Float32Array(N * K * 3)
+  const col = new Float32Array(N * K * 3)
+  const size = new Float32Array(N * K)
+  const alpha = new Float32Array(N * K)
+  const head = new THREE.Color(0xc4f4ff)
+  const tail = new THREE.Color(0x2bb8e8)
+  const tmp = new THREE.Color()
+  for (let i = 0; i < N; i++) {
+    const north = i < N / 2
+    const span = 25 + Math.random() * 8
+    lat0[i] = north ? 27 + Math.random() * 6 : -(27 + Math.random() * 6)
+    dlat[i] = north ? -(span - (3 + Math.random() * 3)) : span - (3 + Math.random() * 3)
+    lon0[i] = Math.random() * 360 - 180
+    dlon[i] = -Math.abs(dlat[i]) * (2.0 + Math.random() * 0.45) // 向西
+    phase[i] = Math.random()
+    speed[i] = 1 / (9 + Math.random() * 4)
+    bright[i] = 0.55 + Math.random() * 0.45
+    for (let k = 0; k < K; k++) {
+      tmp.copy(head).lerp(tail, k / (K - 1))
+      col[(i * K + k) * 3] = tmp.r
+      col[(i * K + k) * 3 + 1] = tmp.g
+      col[(i * K + k) * 3 + 2] = tmp.b
+      size[i * K + k] = 0.022 - 0.009 * (k / (K - 1))
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(alpha, 1))
+  const points = new THREE.Points(geo, makePointMaterial(1))
+  points.scale.setScalar(1.018)
+  points.frustumCulled = false
+  points.visible = visible
+  earthGroup.add(points)
+
+  return { points, geo, n: N, k: K, ds: DS, lat0, dlat, lon0, dlon, phase, speed, bright }
+}
+
+function updateWindsLayer(layer: WindsLayer, time: number): void {
+  const posAttr = layer.geo.getAttribute('position') as THREE.BufferAttribute
+  const alphaAttr = layer.geo.getAttribute('aAlpha') as THREE.BufferAttribute
+  const posArr = posAttr.array as Float32Array
+  const alphaArr = alphaAttr.array as Float32Array
+  const { n: N, k: K, ds: DS } = layer
+  for (let i = 0; i < N; i++) {
+    const s = (layer.phase[i] + time * layer.speed[i]) % 1
+    for (let k = 0; k < K; k++) {
+      const j = i * K + k
+      const sk = s - k * DS
+      if (sk < 0) {
+        alphaArr[j] = 0
+        continue
+      }
+      const lat = (layer.lat0[i] + layer.dlat[i] * sk) * DEG
+      const phi = (layer.lon0[i] + layer.dlon[i] * sk + 180) * DEG
+      const ct = Math.cos(lat)
+      posArr[j * 3] = -Math.cos(phi) * ct
+      posArr[j * 3 + 1] = Math.sin(lat)
+      posArr[j * 3 + 2] = Math.sin(phi) * ct
+      alphaArr[j] =
+        layer.bright[i] * Math.min(1, sk / 0.08) * Math.min(1, (1 - sk) / 0.14) * (1 - k / K)
+    }
+  }
+  posAttr.needsUpdate = true
+  alphaAttr.needsUpdate = true
+}
+
+/* ================= 贴图加载（多源回退 + 超时） ================= */
+
+function loadTextureWithFallback(
+  loader: THREE.TextureLoader,
+  urls: readonly string[],
+  label: string,
+  onProgress: (label: string, index: number, total: number) => void,
+): Promise<THREE.Texture> {
+  return new Promise((resolve, reject) => {
+    let index = 0
+    const next = (): void => {
+      if (index >= urls.length) {
+        reject(new Error(`${label}：${urls.length} 个源全部加载失败`))
+        return
+      }
+      const url = urls[index++]
+      onProgress(label, index, urls.length)
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        next()
+      }, 9000)
+      loader.load(
+        url,
+        (texture) => {
+          if (settled) {
+            texture.dispose()
+            return
+          }
+          settled = true
+          clearTimeout(timer)
+          resolve(texture)
+        },
+        undefined,
+        () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          next()
+        },
+      )
+    }
+    next()
+  })
+}
+</script>
+
+<script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  isDaytime as isDaytimeAt,
+  localSolarTimeHours,
+  dayLengthHours as dayLengthOf,
+} from '@/composables/useSolar'
+import type { CityClickPayload, CurrentClickPayload } from '@/components/globe/types'
+
+/* ================= props / emits ================= */
+
+const props = withDefaults(
+  defineProps<{
+    /** 当前日期（决定太阳直射点与昼夜分布） */
+    date: Date
+    /** 云层 */
+    showClouds?: boolean
+    /** 经纬网 */
+    showGraticule?: boolean
+    /** 信风（风带示意） */
+    showWinds?: boolean
+    /** 洋流（目前只有黑潮） */
+    showCurrent?: boolean
+  }>(),
+  {
+    showClouds: true,
+    showGraticule: false,
+    showWinds: false,
+    showCurrent: false,
+  },
+)
+
+const emit = defineEmits<{
+  'city-click': [payload: CityClickPayload]
+  'current-click': [payload: CurrentClickPayload]
+}>()
+
+/* ================= DOM 引用与状态 ================= */
+
+const hostRef = ref<HTMLDivElement | null>(null)
+const canvasRef = ref<HTMLCanvasElement | null>(null)
+const labelsRef = ref<HTMLDivElement | null>(null)
+const tipRef = ref<HTMLDivElement | null>(null)
+
+const status = ref<'loading' | 'ready' | 'error'>('loading')
+const loadingText = ref('正在初始化 3D 场景…')
+const errorTitle = ref('')
+const errorDetail = ref('')
+const warnings = ref<string[]>([])
+
+/* 选中态只影响本组件内的视觉高亮，信息展示交给父组件 */
+const selectedCityId = ref<string | null>(null)
+const selectedCurrentId = ref<string | null>(null)
+
+interface CityMarker {
+  city: City
+  el: HTMLDivElement
+  pos: THREE.Vector3
+  sx: number
+  sy: number
+  vis: boolean
+  labelW: number
+}
+
+interface LabelTag {
+  el: HTMLDivElement
+  pos: THREE.Vector3
+  kind: 'graticule' | 'winds' | 'current' | 'axis'
+  world: boolean
+}
+
+interface GlobeRuntime {
+  host: HTMLDivElement
+  canvas: HTMLCanvasElement
+  labelsHost: HTMLDivElement
+  tip: HTMLDivElement
+  renderer: THREE.WebGLRenderer
+  scene: THREE.Scene
+  camera: THREE.PerspectiveCamera
+  raycaster: THREE.Raycaster
+  ndc: THREE.Vector2
+  earthGroup: THREE.Group
+  earth: THREE.Mesh
+  earthMat: THREE.ShaderMaterial
+  sunDir: THREE.Vector3
+  uNight: { value: number }
+  cloudMesh: THREE.Mesh | null
+  graticule: THREE.Group | null
+  current: CurrentLayer | null
+  winds: WindsLayer | null
+  markers: CityMarker[]
+  tags: LabelTag[]
+  sunMarkerEl: HTMLDivElement
+  sunMarkerPos: THREE.Vector3
+  invWorld: THREE.Matrix4
+  viewW: number
+  viewH: number
+  pixelRatio: number
+  declination: number
+  nightTarget: number
+  lastTime: number
+  hover: { kind: 'city' | 'current' | null; index: number }
+  cleanups: Array<() => void>
+  resizeObserver: ResizeObserver | null
+  disposed: boolean
+}
+
+const view = {
+  theta: 0,
+  phi: 1,
+  zoom: 1,
+  tTheta: 0,
+  tPhi: 1,
+  tZoom: 1,
+  fit: 5,
+  homeTheta: 0,
+  homePhi: 1,
+}
+
+let rt: GlobeRuntime | null = null
+let rafId = 0
+let alive = false
+/** 拖拽状态 */
+let drag: { id: number; x: number; y: number; sx: number; sy: number; moved: boolean } | null = null
+
+const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
+const smooth = (a: number, b: number, x: number): number => {
+  const t = clamp((x - a) / (b - a), 0, 1)
+  return t * t * (3 - 2 * t)
+}
+
+/** 当前太阳直射点纬度（度） */
+function currentDeclination(): number {
+  return solarDeclination(dayOfYear(props.date))
+}
+
+/* ================= 相机 ================= */
+
+/**
+ * 让半径 1.18（含大气层）的球体在视口里留边显示。
+ * S0 里这一步还要避让左右两块面板，组件化后只要留边即可。
+ */
+function computeFit(runtime: GlobeRuntime): number {
+  const sphereRadius = 1.18
+  const vHalf = (runtime.camera.fov * DEG) / 2
+  const hHalf = Math.atan(Math.tan(vHalf) * runtime.camera.aspect)
+  const limit = Math.min(vHalf, hHalf) * 0.84
+  return sphereRadius / Math.sin(limit)
+}
+
+function resize(): void {
+  const runtime = rt
+  if (!runtime) return
+  const width = runtime.host.clientWidth || window.innerWidth
+  const height = runtime.host.clientHeight || window.innerHeight
+  runtime.viewW = width
+  runtime.viewH = height
+  runtime.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+  runtime.pixelRatio = runtime.renderer.getPixelRatio()
+  runtime.renderer.setSize(width, height, false)
+  runtime.camera.aspect = width / height
+  runtime.camera.updateProjectionMatrix()
+  view.fit = computeFit(runtime)
+  const scale = (height * runtime.pixelRatio) / 2 / Math.tan((runtime.camera.fov * DEG) / 2)
+  runtime.scene.traverse((obj) => {
+    const material = (obj as unknown as { material?: THREE.Material | THREE.Material[] }).material
+    const list = Array.isArray(material) ? material : material ? [material] : []
+    for (const item of list) {
+      const uniforms = (item as THREE.ShaderMaterial).uniforms
+      if (uniforms && uniforms.uScale) uniforms.uScale.value = scale
+    }
+  })
+}
+
+function updateCamera(dt: number): void {
+  const runtime = rt
+  if (!runtime) return
+  const k = 1 - Math.exp(-dt * 14)
+  view.theta += (view.tTheta - view.theta) * k
+  view.phi += (view.tPhi - view.phi) * k
+  view.zoom += (view.tZoom - view.zoom) * k
+  const distance = clamp(view.fit * view.zoom, 1.35, view.fit * 2.6)
+  const sp = Math.sin(view.phi)
+  runtime.camera.position.set(
+    distance * sp * Math.sin(view.theta),
+    distance * Math.cos(view.phi),
+    distance * sp * Math.cos(view.theta),
+  )
+  runtime.camera.lookAt(0, 0, 0)
+}
+
+function resetView(): void {
+  const delta = view.homeTheta - view.tTheta
+  view.tTheta += Math.atan2(Math.sin(delta), Math.cos(delta))
+  view.tPhi = view.homePhi
+  view.tZoom = 1
+}
+
+/* ================= 太阳与图层 ================= */
+
+function syncSun(): void {
+  const runtime = rt
+  if (!runtime) return
+  const dec = currentDeclination()
+  runtime.declination = dec
+  const dir = latLonToVector(dec, SUBSOLAR_LON_DEG, 1)
+  runtime.sunDir.set(dir.x, dir.y, dir.z)
+  runtime.sunMarkerPos.copy(runtime.sunDir)
+}
+
+function applyLayers(): void {
+  const runtime = rt
+  if (!runtime) return
+  if (runtime.cloudMesh) runtime.cloudMesh.visible = props.showClouds
+  if (runtime.graticule) runtime.graticule.visible = props.showGraticule
+  if (runtime.winds) runtime.winds.points.visible = props.showWinds
+  if (runtime.current) runtime.current.group.visible = props.showCurrent
+}
+
+/* ================= 标签（DOM 叠加层） ================= */
+
+function createMarkerEl(name: string, className: string): HTMLDivElement {
+  const el = document.createElement('div')
+  el.className = className
+  const dot = document.createElement('i')
+  const text = document.createElement('span')
+  text.textContent = name
+  el.append(dot, text)
+  return el
+}
+
+function buildLabels(runtime: GlobeRuntime): void {
+  runtime.markers = cities.map((city) => {
+    const el = createMarkerEl(city.name, 'mk')
+    runtime.labelsHost.appendChild(el)
+    return {
+      city,
+      el,
+      pos: llVec(city.lat, city.lon, 1),
+      sx: 0,
+      sy: 0,
+      vis: false,
+      labelW: 0,
+    }
+  })
+
+  const sunEl = createMarkerEl('太阳直射点', 'mk sun')
+  runtime.labelsHost.appendChild(sunEl)
+  runtime.sunMarkerEl = sunEl
+
+  const addTag = (
+    cls: string,
+    text: string,
+    pos: THREE.Vector3,
+    kind: LabelTag['kind'],
+    world = false,
+  ): void => {
+    const el = document.createElement('div')
+    el.className = `tag ${cls}`
+    const span = document.createElement('span')
+    span.textContent = text
+    el.appendChild(span)
+    runtime.labelsHost.appendChild(el)
+    runtime.tags.push({ el, pos, kind, world })
+  }
+
+  const kuroshio = findCurrent('kuroshio')
+  if (kuroshio) addTag('red', kuroshio.name, llVec(29.2, 123.2, 1), 'current')
+  addTag('cyan', '东北信风', llVec(22, 150, 1), 'winds')
+  addTag('cyan', '东南信风', llVec(-22, 150, 1), 'winds')
+  for (const lat of [0, 23.5, -23.5, 66.5, -66.5]) {
+    const parallel = PARALLELS.find((item) => item.lat === lat)
+    if (!parallel) continue
+    for (const lon of [135, 255, 15]) {
+      addTag(`lat ${parallel.cls}`, parallel.name.split(' · ')[0], llVec(lat, lon, 1), 'graticule')
+    }
+  }
+
+  // 地轴与倾角（世界坐标，不随地球倾斜）
+  const axisTop = new THREE.Vector3(0, 1.2, 0).applyQuaternion(runtime.earthGroup.quaternion)
+  addTag('axis', '地轴', axisTop, 'axis', true)
+  const mid = (AXIAL_TILT_DEG / 2) * DEG
+  addTag(
+    'axis',
+    `${AXIAL_TILT_DEG}°`,
+    new THREE.Vector3(Math.sin(mid) * 1.09, Math.cos(mid) * 1.09, 0),
+    'axis',
+    true,
+  )
+
+  for (const marker of runtime.markers) {
+    marker.labelW = (marker.el.lastElementChild as HTMLElement | null)?.offsetWidth ?? 0
+  }
+}
+
+const projected = { x: 0, y: 0, facing: 0 }
+
+function project(local: THREE.Vector3, world: boolean): typeof projected {
+  const runtime = rt
+  if (!runtime) return projected
+  const temp = _projectTemp
+  if (world) temp.copy(local)
+  else temp.copy(local).applyMatrix4(runtime.earthGroup.matrixWorld)
+  const cam = runtime.camera.position
+  const dx = cam.x - temp.x
+  const dy = cam.y - temp.y
+  const dz = cam.z - temp.z
+  // 法线与视线夹角的余弦：> 0 表示朝向摄像机（可见面）
+  projected.facing =
+    (temp.x * dx + temp.y * dy + temp.z * dz) / (temp.length() * Math.sqrt(dx * dx + dy * dy + dz * dz))
+  temp.project(runtime.camera)
+  projected.x = (temp.x * 0.5 + 0.5) * runtime.viewW
+  projected.y = (-temp.y * 0.5 + 0.5) * runtime.viewH
+  return projected
+}
+
+const _projectTemp = new THREE.Vector3()
+
+function placeLabel(el: HTMLElement, x: number, y: number, opacity: number): void {
+  const flag = (el as HTMLElement & { _on?: boolean })._on
+  if (opacity <= 0.01) {
+    if (flag !== false) {
+      el.style.display = 'none'
+      ;(el as HTMLElement & { _on?: boolean })._on = false
+    }
+    return
+  }
+  if (flag !== true) {
+    el.style.display = ''
+    ;(el as HTMLElement & { _on?: boolean })._on = true
+  }
+  el.style.transform = `translate3d(${x.toFixed(1)}px,${y.toFixed(1)}px,0)`
+  el.style.opacity = opacity.toFixed(2)
+}
+
+function updateLabels(): void {
+  const runtime = rt
+  if (!runtime) return
+
+  for (const marker of runtime.markers) {
+    const p = project(marker.pos, false)
+    marker.sx = p.x
+    marker.sy = p.y
+    marker.vis = p.facing > 0.02
+    placeLabel(marker.el, p.x, p.y, smooth(0.02, 0.16, p.facing))
+  }
+
+  const sun = project(runtime.sunMarkerPos, false)
+  placeLabel(runtime.sunMarkerEl, sun.x, sun.y, smooth(0.02, 0.16, sun.facing))
+
+  const layerVisible: Record<LabelTag['kind'], boolean> = {
+    graticule: props.showGraticule,
+    winds: props.showWinds,
+    current: props.showCurrent,
+    axis: true,
+  }
+
+  for (const tag of runtime.tags) {
+    if (!layerVisible[tag.kind]) {
+      placeLabel(tag.el, 0, 0, 0)
+      continue
+    }
+    const p = project(tag.pos, tag.world)
+    const opacity = tag.kind === 'graticule' ? smooth(0.22, 0.45, p.facing) : smooth(0.03, 0.18, p.facing)
+    placeLabel(tag.el, p.x, p.y, opacity)
+  }
+
+  if (runtime.current && props.showCurrent) {
+    for (const sample of runtime.current.screen) {
+      const p = project(sample.p, false)
+      sample.x = p.x
+      sample.y = p.y
+      sample.vis = p.facing > 0.02
+    }
+  }
+}
+
+/* ================= 拾取与交互 ================= */
+
+type Hit =
+  | { kind: 'city'; index: number }
+  | { kind: 'current' }
+  | { kind: 'lat'; name: string }
+  | null
+
+function pickAt(x: number, y: number): Hit {
+  const runtime = rt
+  if (!runtime) return null
+
+  let bestIndex = -1
+  let bestDistance = 1e9
+  runtime.markers.forEach((marker, index) => {
+    if (!marker.vis) return
+    const dx = x - marker.sx
+    const dy = y - marker.sy
+    let distance = Math.hypot(dx, dy)
+    // 标签文字区域也算可点
+    if (dx > 6 && dx < 13 + marker.labelW && Math.abs(dy) <= 12) distance = Math.min(distance, 8)
+    if (distance < bestDistance) {
+      bestDistance = distance
+      bestIndex = index
+    }
+  })
+  if (bestIndex >= 0 && bestDistance < 18) return { kind: 'city', index: bestIndex }
+
+  if (props.showCurrent && runtime.current) {
+    let nearest = 1e9
+    for (const sample of runtime.current.screen) {
+      if (!sample.vis) continue
+      nearest = Math.min(nearest, Math.hypot(x - sample.x, y - sample.y))
+    }
+    if (nearest < 14) return { kind: 'current' }
+  }
+
+  if (props.showGraticule) {
+    runtime.ndc.set((x / runtime.viewW) * 2 - 1, -(y / runtime.viewH) * 2 + 1)
+    runtime.raycaster.setFromCamera(runtime.ndc, runtime.camera)
+    const origin = runtime.raycaster.ray.origin
+    const dir = runtime.raycaster.ray.direction
+    const b = origin.dot(dir)
+    const c2 = origin.lengthSq() - 1
+    const disc = b * b - c2
+    if (disc >= 0) {
+      const t = -b - Math.sqrt(disc)
+      if (t > 0) {
+        const hit = _hitTemp.copy(dir).multiplyScalar(t).add(origin).applyMatrix4(runtime.invWorld)
+        const lat = Math.asin(clamp(hit.y, -1, 1)) / DEG
+        const parallel = PARALLELS.find((item) => Math.abs(lat - item.lat) < 1.4)
+        if (parallel) return { kind: 'lat', name: parallel.name }
+      }
+    }
+  }
+  return null
+}
+
+const _hitTemp = new THREE.Vector3()
+
+function showTip(text: string, x: number, y: number): void {
+  const tip = tipRef.value
+  if (!tip) return
+  if (tip.textContent !== text) tip.textContent = text
+  tip.style.transform = `translate3d(${x + 14}px,${y + 16}px,0)`
+  tip.classList.add('is-on')
+}
+
+function hideTip(): void {
+  tipRef.value?.classList.remove('is-on')
+}
+
+function applyHover(hit: Hit): void {
+  const runtime = rt
+  if (!runtime) return
+  const cityIndex = hit && hit.kind === 'city' ? hit.index : -1
+  runtime.markers.forEach((marker, index) => {
+    marker.el.classList.toggle('is-hover', index === cityIndex)
+  })
+  runtime.hover = {
+    kind: hit ? (hit.kind === 'city' ? 'city' : hit.kind === 'current' ? 'current' : null) : null,
+    index: cityIndex,
+  }
+  runtime.canvas.classList.toggle('is-pointing', !!hit && hit.kind !== 'lat')
+  applyCurrentHighlight()
+}
+
+function applyCurrentHighlight(): void {
+  const runtime = rt
+  if (!runtime || !runtime.current) return
+  const on =
+    selectedCurrentId.value === 'kuroshio' ||
+    (runtime.hover.kind === 'current' && props.showCurrent)
+  const coreMaterial = runtime.current.core.material as THREE.MeshBasicMaterial
+  const glowMaterial = runtime.current.glow.material as THREE.MeshBasicMaterial
+  coreMaterial.color.set(on ? 0xffd2c4 : 0xff5a4d)
+  glowMaterial.opacity = on ? 0.62 : 0.26
+}
+
+function updateHover(x: number, y: number): void {
+  const hit = pickAt(x, y)
+  applyHover(hit)
+  if (!hit) {
+    hideTip()
+    return
+  }
+  if (hit.kind === 'city') {
+    const city = cities[hit.index]
+    showTip(`${city.name} · 点击查看昼长`, x, y)
+  } else if (hit.kind === 'current') {
+    showTip('黑潮（日本暖流）· 点击查看', x, y)
+  } else {
+    showTip(hit.name, x, y)
+  }
+}
+
+function clearSelection(): void {
+  selectedCityId.value = null
+  selectedCurrentId.value = null
+  const runtime = rt
+  if (runtime) {
+    for (const marker of runtime.markers) marker.el.classList.remove('is-selected')
+  }
+  applyCurrentHighlight()
+}
+
+function selectCity(index: number): void {
+  const runtime = rt
+  if (!runtime) return
+  const marker = runtime.markers[index]
+  const city = marker.city
+  selectedCityId.value = city.id
+  selectedCurrentId.value = null
+  runtime.markers.forEach((item) => item.el.classList.toggle('is-selected', item.city.id === city.id))
+  applyCurrentHighlight()
+
+  const dec = runtime.declination
+  emit('city-click', {
+    city,
+    dayLengthHours: dayLengthOf(city.lat, dec),
+    isDaytime: isDaytimeAt(city.lat, city.lon, dec),
+    localTimeHours: localSolarTimeHours(city.lon),
+    declination: dec,
+  })
+}
+
+function selectCurrent(): void {
+  const current = findCurrent('kuroshio')
+  if (!current) return
+  selectedCurrentId.value = current.id
+  selectedCityId.value = null
+  const runtime = rt
+  if (runtime) {
+    for (const marker of runtime.markers) marker.el.classList.remove('is-selected')
+  }
+  applyCurrentHighlight()
+  emit('current-click', { current })
+}
+
+/* ================= 事件绑定 ================= */
+
+function bindEvents(runtime: GlobeRuntime): void {
+  const canvas = runtime.canvas
+
+  const onPointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0) return
+    drag = {
+      id: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      sx: event.clientX,
+      sy: event.clientY,
+      moved: false,
+    }
+    try {
+      canvas.setPointerCapture(event.pointerId)
+    } catch {
+      /* 某些浏览器在合成事件下会抛错，忽略即可 */
+    }
+    canvas.classList.add('is-dragging')
+    hideTip()
+  }
+
+  const onPointerMove = (event: PointerEvent): void => {
+    const current = drag
+    if (current && event.pointerId === current.id) {
+      if (!current.moved && Math.hypot(event.clientX - current.sx, event.clientY - current.sy) > 4) {
+        current.moved = true
+      }
+      if (current.moved) {
+        const wpp =
+          (2 * runtime.camera.position.length() * Math.tan((runtime.camera.fov * DEG) / 2)) /
+          runtime.viewH
+        view.tTheta -= (event.clientX - current.x) * wpp
+        view.tPhi = clamp(view.tPhi - (event.clientY - current.y) * wpp, 0.06, Math.PI - 0.06)
+      }
+      current.x = event.clientX
+      current.y = event.clientY
+      applyHover(null)
+      hideTip()
+    } else {
+      updateHover(event.clientX, event.clientY)
+    }
+  }
+
+  const endDrag = (event: PointerEvent): void => {
+    const current = drag
+    if (!current || event.pointerId !== current.id) return
+    drag = null
+    canvas.classList.remove('is-dragging')
+    if (!current.moved && event.type === 'pointerup') {
+      const hit = pickAt(event.clientX, event.clientY)
+      if (hit && hit.kind === 'city') selectCity(hit.index)
+      else if (hit && hit.kind === 'current') selectCurrent()
+      else clearSelection()
+    }
+    updateHover(event.clientX, event.clientY)
+  }
+
+  const onPointerLeave = (): void => {
+    if (!drag) {
+      applyHover(null)
+      hideTip()
+    }
+  }
+
+  const onWheel = (event: WheelEvent): void => {
+    event.preventDefault()
+    const delta = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaY
+    view.tZoom = clamp(view.tZoom * Math.exp(delta * 0.0012), 1.35 / view.fit, 2.6)
+  }
+
+  canvas.addEventListener('pointerdown', onPointerDown)
+  canvas.addEventListener('pointermove', onPointerMove)
+  canvas.addEventListener('pointerup', endDrag)
+  canvas.addEventListener('pointercancel', endDrag)
+  canvas.addEventListener('pointerleave', onPointerLeave)
+  canvas.addEventListener('wheel', onWheel, { passive: false })
+
+  runtime.cleanups.push(
+    () => canvas.removeEventListener('pointerdown', onPointerDown),
+    () => canvas.removeEventListener('pointermove', onPointerMove),
+    () => canvas.removeEventListener('pointerup', endDrag),
+    () => canvas.removeEventListener('pointercancel', endDrag),
+    () => canvas.removeEventListener('pointerleave', onPointerLeave),
+    () => canvas.removeEventListener('wheel', onWheel),
+  )
+}
+
+/* ================= 渲染循环 ================= */
+
+function frame(now: number): void {
+  const runtime = rt
+  if (!runtime || runtime.disposed) return
+  // 上限防止切回标签页后 dt 跳变
+  const dt = Math.min(0.25, (now - runtime.lastTime) / 1000)
+  runtime.lastTime = now
+
+  updateCamera(dt)
+  if (runtime.cloudMesh && props.showClouds) runtime.cloudMesh.rotation.y += dt * 0.012
+  if (runtime.winds && props.showWinds) updateWindsLayer(runtime.winds, now / 1000)
+  if (runtime.current && props.showCurrent) updateCurrentLayer(runtime.current, now / 1000)
+
+  if (runtime.nightTarget !== runtime.uNight.value) {
+    runtime.uNight.value += (runtime.nightTarget - runtime.uNight.value) * (1 - Math.exp(-dt * 3))
+    if (Math.abs(runtime.nightTarget - runtime.uNight.value) < 0.005) {
+      runtime.uNight.value = runtime.nightTarget
+    }
+  }
+
+  updateLabels()
+  runtime.renderer.render(runtime.scene, runtime.camera)
+  rafId = requestAnimationFrame(frame)
+}
+
+/* ================= 资源释放 ================= */
+
+function disposeMaterial(material: THREE.Material): void {
+  const record = material as unknown as Record<string, unknown>
+  const uniforms = record.uniforms as Record<string, { value?: unknown }> | undefined
+  if (uniforms) {
+    for (const key of Object.keys(uniforms)) {
+      const value = uniforms[key]?.value
+      if (value instanceof THREE.Texture) value.dispose()
+    }
+  }
+  for (const key of Object.keys(record)) {
+    const value = record[key]
+    if (value instanceof THREE.Texture) value.dispose()
+  }
+  material.dispose()
+}
+
+function disposeObject(root: THREE.Object3D): void {
+  root.traverse((obj) => {
+    const holder = obj as unknown as {
+      geometry?: THREE.BufferGeometry
+      material?: THREE.Material | THREE.Material[]
+    }
+    holder.geometry?.dispose()
+    const material = holder.material
+    if (Array.isArray(material)) material.forEach(disposeMaterial)
+    else if (material) disposeMaterial(material)
+  })
+}
+
+/** 释放一个运行时持有的全部 GPU / DOM 资源（幂等） */
+function teardown(runtime: GlobeRuntime): void {
+  if (runtime.disposed) return
+  runtime.disposed = true
+  for (const cleanup of runtime.cleanups) cleanup()
+  runtime.cleanups.length = 0
+  runtime.resizeObserver?.disconnect()
+  runtime.resizeObserver = null
+
+  // 移除手工插入的 DOM 标签
+  runtime.labelsHost.replaceChildren()
+
+  disposeObject(runtime.scene)
+  runtime.scene.clear()
+  runtime.renderer.dispose()
+  runtime.renderer.forceContextLoss()
+}
+
+function disposeGlobe(): void {
+  if (rafId) {
+    cancelAnimationFrame(rafId)
+    rafId = 0
+  }
+  drag = null
+  const runtime = rt
+  rt = null
+  if (runtime) teardown(runtime)
+}
+
+/* ================= 启动 ================= */
+
+async function boot(): Promise<void> {
+  disposeGlobe()
+  alive = true
+  warnings.value = []
+  errorTitle.value = ''
+  errorDetail.value = ''
+  status.value = 'loading'
+  loadingText.value = '正在初始化 3D 场景…'
+
+  const host = hostRef.value
+  const canvas = canvasRef.value
+  const labelsHost = labelsRef.value
+  const tip = tipRef.value
+  if (!host || !canvas || !labelsHost || !tip) return
+
+  let renderer: THREE.WebGLRenderer
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' })
+  } catch {
+    status.value = 'error'
+    errorTitle.value = 'WebGL 初始化失败'
+    errorDetail.value = '当前浏览器或显卡不支持 WebGL，无法显示 3D 地球。'
+    return
+  }
+
+  renderer.setClearColor(0x050914, 1)
+
+  const scene = new THREE.Scene()
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.15, 400)
+
+  const runtime: GlobeRuntime = {
+    host,
+    canvas,
+    labelsHost,
+    tip,
+    renderer,
+    scene,
+    camera,
+    raycaster: new THREE.Raycaster(),
+    ndc: new THREE.Vector2(),
+    earthGroup: new THREE.Group(),
+    earth: undefined as unknown as THREE.Mesh,
+    earthMat: undefined as unknown as THREE.ShaderMaterial,
+    sunDir: new THREE.Vector3(),
+    uNight: { value: 0 },
+    cloudMesh: null,
+    graticule: null,
+    current: null,
+    winds: null,
+    markers: [],
+    tags: [],
+    sunMarkerEl: undefined as unknown as HTMLDivElement,
+    sunMarkerPos: new THREE.Vector3(),
+    invWorld: new THREE.Matrix4(),
+    viewW: 0,
+    viewH: 0,
+    pixelRatio: 1,
+    declination: currentDeclination(),
+    nightTarget: 0,
+    lastTime: performance.now(),
+    hover: { kind: null, index: -1 },
+    cleanups: [],
+    resizeObserver: null,
+    disposed: false,
+  }
+  rt = runtime
+
+  resize()
+  runtime.resizeObserver = new ResizeObserver(() => resize())
+  runtime.resizeObserver.observe(host)
+
+  // 星空
+  buildStars(scene, runtime.pixelRatio)
+
+  // 地轴倾斜 23.5°
+  runtime.earthGroup.rotation.z = -AXIAL_TILT_DEG * DEG
+  scene.add(runtime.earthGroup)
+  runtime.earthGroup.updateMatrixWorld(true)
+  runtime.invWorld.copy(runtime.earthGroup.matrixWorld).invert()
+
+  // 初始机位：正对东亚（北纬 30°、东经 118°）
+  const home = llVec(30, 118, 1).applyQuaternion(runtime.earthGroup.quaternion)
+  view.homeTheta = view.theta = view.tTheta = Math.atan2(home.x, home.z)
+  view.homePhi = view.phi = view.tPhi = Math.acos(clamp(home.y, -1, 1))
+  updateCamera(1)
+
+  // 昼面贴图（必需）：全部源失败则报错，绝不绘制假大陆
+  const loader = new THREE.TextureLoader()
+  loader.setCrossOrigin('anonymous')
+  let dayTexture: THREE.Texture
+  try {
+    dayTexture = await loadTextureWithFallback(
+      loader,
+      DAY_TEXTURE_SOURCES,
+      '昼面贴图',
+      (label, index, total) => {
+        loadingText.value = `正在加载${label}（源 ${index}/${total}）…`
+      },
+    )
+  } catch {
+    if (!alive || rt !== runtime) {
+      teardown(runtime)
+      return
+    }
+    status.value = 'error'
+    errorTitle.value = '地球贴图加载失败'
+    errorDetail.value = `已依次尝试以下 ${DAY_TEXTURE_SOURCES.length} 个贴图源均未成功，无法显示真实大陆轮廓。请检查网络后重试：\n${DAY_TEXTURE_SOURCES.join('\n')}`
+    return
+  }
+  if (!alive || rt !== runtime) {
+    // 组件在贴图加载期间已被卸载：释放已创建的 GL 资源与刚拿到的贴图
+    dayTexture.dispose()
+    teardown(runtime)
+    return
+  }
+
+  const anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy())
+  dayTexture.colorSpace = THREE.SRGBColorSpace
+  dayTexture.anisotropy = anisotropy
+
+  const blank = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1)
+  blank.needsUpdate = true
+
+  syncSun()
+  const earthMat = new THREE.ShaderMaterial({
+    uniforms: {
+      dayMap: { value: dayTexture },
+      nightMap: { value: blank },
+      uNight: runtime.uNight,
+      uSun: { value: runtime.sunDir },
+    },
+    vertexShader: EARTH_VERT,
+    fragmentShader: EARTH_FRAG,
+  })
+  runtime.earthMat = earthMat
+  runtime.earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 64), earthMat)
+  runtime.earthGroup.add(runtime.earth)
+
+  // 大气层辉光
+  const ATMO_RADIUS = 1.15
+  const atmoMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uSun: { value: runtime.sunDir },
+      uK: { value: ATMO_RADIUS },
+      uColor: { value: new THREE.Color(0x4d9dff) },
+    },
+    vertexShader: EARTH_VERT,
+    fragmentShader: ATMO_FRAG,
+    side: THREE.BackSide,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  })
+  runtime.earthGroup.add(new THREE.Mesh(new THREE.SphereGeometry(ATMO_RADIUS, 96, 48), atmoMat))
+
+  // 地轴线 + 铅垂参考线 + 倾角弧
+  const axis = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.0034, 0.0034, 2.56, 8),
+    new THREE.MeshBasicMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.8 }),
+  )
+  runtime.earthGroup.add(axis)
+
+  const refLine = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 1.0, 0), new THREE.Vector3(0, 1.3, 0)]),
+    new THREE.LineDashedMaterial({
+      color: 0x9fc4ff,
+      dashSize: 0.03,
+      gapSize: 0.03,
+      transparent: true,
+      opacity: 0.55,
+    }),
+  )
+  refLine.computeLineDistances()
+  scene.add(refLine)
+
+  const arcPoints: THREE.Vector3[] = []
+  for (let angle = 0; angle <= AXIAL_TILT_DEG; angle += 1) {
+    arcPoints.push(new THREE.Vector3(Math.sin(angle * DEG) * 1.2, Math.cos(angle * DEG) * 1.2, 0))
+  }
+  scene.add(
+    new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(arcPoints),
+      new THREE.LineBasicMaterial({ color: 0x9fc4ff, transparent: true, opacity: 0.7 }),
+    ),
+  )
+
+  // 经纬网 / 洋流 / 信风
+  runtime.graticule = buildGraticule(runtime.earthGroup, props.showGraticule)
+  const kuroshio = findCurrent('kuroshio')
+  if (kuroshio) runtime.current = buildCurrentLayer(kuroshio.path, runtime.earthGroup, props.showCurrent)
+  runtime.winds = buildWindsLayer(runtime.earthGroup, props.showWinds)
+
+  buildLabels(runtime)
+  bindEvents(runtime)
+  applyLayers()
+  applyCurrentHighlight()
+
+  runtime.lastTime = performance.now()
+  runtime.renderer.render(runtime.scene, runtime.camera)
+  updateLabels()
+  rafId = requestAnimationFrame(frame)
+  status.value = 'ready'
+
+  // 夜面灯光贴图（可选）：失败则保持暗色夜面
+  loadTextureWithFallback(loader, NIGHT_TEXTURE_SOURCES, '夜面灯光贴图', () => {}).then(
+    (texture) => {
+      if (!alive || rt !== runtime) {
+        texture.dispose()
+        return
+      }
+      texture.colorSpace = THREE.SRGBColorSpace
+      texture.anisotropy = anisotropy
+      // 夜面贴图到位后，占位用的 1×1 暗色贴图没用了，及时释放
+      const previous = earthMat.uniforms.nightMap.value as THREE.Texture
+      earthMat.uniforms.nightMap.value = texture
+      if (previous !== texture) previous.dispose()
+      runtime.nightTarget = 1
+    },
+    () => {
+      if (!alive || rt !== runtime) return
+      warnings.value.push('夜面灯光贴图加载失败，已降级为暗色夜面，其余功能不受影响。')
+    },
+  )
+
+  // 云层贴图（可选）：失败则跳过云层
+  loadTextureWithFallback(loader, CLOUD_TEXTURE_SOURCES, '云层贴图', () => {}).then(
+    (texture) => {
+      if (!alive || rt !== runtime) {
+        texture.dispose()
+        return
+      }
+      texture.wrapS = THREE.RepeatWrapping
+      texture.anisotropy = anisotropy
+      const cloudMat = new THREE.ShaderMaterial({
+        uniforms: { cloudMap: { value: texture }, uSun: { value: runtime.sunDir } },
+        vertexShader: EARTH_VERT,
+        fragmentShader: CLOUD_FRAG,
+        transparent: true,
+        depthWrite: false,
+      })
+      const cloudMesh = new THREE.Mesh(new THREE.SphereGeometry(1.011, 96, 48), cloudMat)
+      cloudMesh.visible = props.showClouds
+      runtime.earthGroup.add(cloudMesh)
+      runtime.cloudMesh = cloudMesh
+      applyLayers()
+    },
+    () => {
+      if (!alive || rt !== runtime) return
+      warnings.value.push('云层贴图加载失败，已跳过云层，其余功能不受影响。')
+    },
+  )
+}
+
+onMounted(() => {
+  void boot()
+})
+
+onBeforeUnmount(() => {
+  alive = false
+  disposeGlobe()
+})
+
+watch(
+  () => props.date,
+  () => {
+    syncSun()
+  },
+)
+
+watch(
+  () => [props.showClouds, props.showGraticule, props.showWinds, props.showCurrent],
+  () => {
+    applyLayers()
+    applyCurrentHighlight()
+  },
+)
+
+defineExpose({ resetView })
+</script>
+
+<template>
+  <div ref="hostRef" class="globe">
+    <canvas ref="canvasRef" class="globe__canvas" tabindex="-1"></canvas>
+    <div ref="labelsRef" class="globe__labels"></div>
+    <div ref="tipRef" class="globe__tip"></div>
+
+    <div v-if="status !== 'ready'" class="globe__overlay" :class="{ 'is-error': status === 'error' }">
+      <template v-if="status === 'loading'">
+        <div class="globe__spinner"></div>
+        <p class="globe__overlay-text">{{ loadingText }}</p>
+      </template>
+      <template v-else>
+        <p class="globe__overlay-title">{{ errorTitle }}</p>
+        <pre class="globe__overlay-detail">{{ errorDetail }}</pre>
+        <button class="globe__retry" type="button" @click="boot">重试</button>
+      </template>
+    </div>
+
+    <ul v-if="warnings.length" class="globe__warnings">
+      <li v-for="warning in warnings" :key="warning">{{ warning }}</li>
+    </ul>
+  </div>
+</template>
+
+<style scoped>
+.globe {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--color-bg);
+}
+
+.globe__canvas {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+  outline: none;
+}
+
+.globe__canvas.is-dragging {
+  cursor: grabbing;
+}
+
+.globe__canvas.is-pointing {
+  cursor: pointer;
+}
+
+/* ---------- 3D 锚定标签 ---------- */
+.globe__labels {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+
+.globe__labels :deep(.mk),
+.globe__labels :deep(.tag) {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: nowrap;
+  will-change: transform, opacity;
+}
+
+.globe__labels :deep(.mk i) {
+  position: absolute;
+  left: -5px;
+  top: -5px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #e9fbff;
+  border: 2px solid var(--color-cyan);
+  box-shadow: 0 0 10px rgba(95, 227, 255, 0.9);
+}
+
+.globe__labels :deep(.mk span) {
+  position: absolute;
+  left: 13px;
+  top: -11px;
+  line-height: 22px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.85);
+}
+
+.globe__labels :deep(.mk.is-hover i) {
+  box-shadow: 0 0 0 4px rgba(95, 227, 255, 0.25), 0 0 14px rgba(95, 227, 255, 1);
+}
+
+.globe__labels :deep(.mk.is-selected i) {
+  background: var(--color-cyan);
+  box-shadow: 0 0 0 5px rgba(95, 227, 255, 0.25), 0 0 16px rgba(95, 227, 255, 1);
+}
+
+.globe__labels :deep(.mk.is-selected span) {
+  color: var(--color-cyan);
+}
+
+.globe__labels :deep(.mk.sun i) {
+  left: -6px;
+  top: -6px;
+  width: 12px;
+  height: 12px;
+  background: var(--color-gold);
+  border-color: #fff3cf;
+  box-shadow: 0 0 14px rgba(255, 207, 90, 0.95);
+}
+
+.globe__labels :deep(.mk.sun i::after) {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: -9px;
+  right: -9px;
+  bottom: -9px;
+  border-radius: 50%;
+  border: 2px solid var(--color-gold);
+  animation: globe-pulse 2.2s ease-out infinite;
+}
+
+.globe__labels :deep(.mk.sun span) {
+  left: 0;
+  top: 13px;
+  transform: translateX(-50%);
+  color: var(--color-gold);
+  padding: 1px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(5, 9, 20, 0.55);
+}
+
+@keyframes globe-pulse {
+  0% {
+    transform: scale(0.35);
+    opacity: 0.95;
+  }
+  100% {
+    transform: scale(1.35);
+    opacity: 0;
+  }
+}
+
+.globe__labels :deep(.tag span) {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  font-size: var(--text-xs);
+  line-height: 1;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: rgba(5, 9, 20, 0.6);
+  border: 1px solid rgba(150, 195, 255, 0.25);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
+}
+
+.globe__labels :deep(.tag.red span) {
+  color: #ffb9b2;
+  border-color: rgba(255, 90, 77, 0.55);
+}
+
+.globe__labels :deep(.tag.cyan span) {
+  color: #b9f1ff;
+  border-color: rgba(95, 227, 255, 0.45);
+}
+
+.globe__labels :deep(.tag.lat span) {
+  color: #d5e6ff;
+}
+
+.globe__labels :deep(.tag.lat.gold span) {
+  color: #ffe3a1;
+  border-color: rgba(255, 207, 90, 0.5);
+}
+
+.globe__labels :deep(.tag.axis span) {
+  color: #cfe3ff;
+  background: transparent;
+  border-color: transparent;
+}
+
+/* ---------- 悬停提示 ---------- */
+.globe__tip {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: var(--z-tip);
+  pointer-events: none;
+  padding: 6px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+  background: rgba(8, 14, 30, 0.9);
+  border: 1px solid rgba(150, 195, 255, 0.28);
+  color: var(--color-text);
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity 0.12s var(--ease-out);
+}
+
+.globe__tip.is-on {
+  opacity: 1;
+}
+
+/* ---------- 加载与错误遮罩 ---------- */
+.globe__overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-6);
+  background: var(--color-bg);
+  text-align: center;
+  z-index: var(--z-overlay);
+}
+
+.globe__spinner {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  border: 2px solid rgba(150, 195, 255, 0.2);
+  border-top-color: var(--color-cyan);
+  animation: globe-spin 1s linear infinite;
+}
+
+@keyframes globe-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.globe__overlay-text {
+  font-size: var(--text-sm);
+  color: var(--color-muted);
+}
+
+.globe__overlay-title {
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.globe__overlay-detail {
+  max-width: 640px;
+  margin: 0;
+  padding: var(--space-4);
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(255, 90, 77, 0.5);
+  background: rgba(255, 90, 77, 0.08);
+  color: #ffd9d4;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  text-align: left;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.globe__retry {
+  padding: 6px 18px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(255, 90, 77, 0.6);
+  background: transparent;
+  color: #ffd9d4;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+
+.globe__retry:hover {
+  background: rgba(255, 90, 77, 0.16);
+}
+
+.globe__warnings {
+  position: absolute;
+  left: var(--space-4);
+  bottom: var(--space-4);
+  z-index: var(--z-tip);
+  max-width: 340px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--text-xs);
+  color: #ffb9b2;
+  line-height: 1.6;
+}
+</style>

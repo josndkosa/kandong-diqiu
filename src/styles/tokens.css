@@ -1,0 +1,84 @@
+/**
+ * 看懂地球 · 设计系统变量
+ * 配色沿用 S0 原型：深蓝底 + 青色高亮 + 暖流红 + 金色标记。
+ * 全站只使用这里的变量，不在组件里写死颜色 / 圆角 / 阴影。
+ */
+:root {
+  /* ===== 颜色：底色 ===== */
+  --color-bg: #050914;
+  --color-bg-raise: #08122a;
+  --color-bg-sunken: #03060f;
+
+  /* ===== 颜色：文字 ===== */
+  --color-text: #e9f1ff;
+  --color-text-soft: #d5e1f7;
+  --color-muted: #8ea4c8;
+
+  /* ===== 颜色：强调色 ===== */
+  --color-cyan: #5fe3ff;
+  --color-cyan-soft: rgba(95, 227, 255, 0.14);
+  --color-cyan-line: rgba(95, 227, 255, 0.5);
+  --color-blue: #4d9dff;
+  --color-red: #ff5a4d;
+  --color-red-soft: rgba(255, 90, 77, 0.12);
+  --color-gold: #ffcf5a;
+  --color-gold-soft: rgba(255, 207, 90, 0.12);
+
+  /* ===== 颜色：描边与分隔 ===== */
+  --color-line: rgba(150, 195, 255, 0.18);
+  --color-line-soft: rgba(150, 195, 255, 0.12);
+  --color-line-strong: rgba(150, 195, 255, 0.34);
+
+  /* ===== 玻璃面板质感的三个变量 ===== */
+  --panel-bg: linear-gradient(165deg, rgba(22, 36, 70, 0.62), rgba(8, 15, 32, 0.58));
+  --panel-border: 1px solid var(--color-line);
+  --panel-shadow:
+    0 20px 60px rgba(0, 0, 0, 0.5),
+    inset 0 1px 0 rgba(255, 255, 255, 0.07);
+  --panel-blur: blur(18px) saturate(150%);
+
+  /* ===== 圆角 ===== */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 22px;
+  --radius-pill: 999px;
+
+  /* ===== 间距 ===== */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+  --space-8: 72px;
+  --space-9: 104px;
+
+  /* ===== 字号 ===== */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-base: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 30px;
+  --text-3xl: clamp(30px, 4.4vw, 46px);
+
+  /* ===== 字体 ===== */
+  --font-sans:
+    "PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC",
+    "Hiragino Sans GB", "WenQuanYi Micro Hei", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* ===== 动效 ===== */
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 0.15s;
+  --dur-normal: 0.28s;
+
+  /* ===== 层级 ===== */
+  --z-canvas: 0;
+  --z-overlay: 2;
+  --z-header: 3;
+  --z-tip: 5;
+}
