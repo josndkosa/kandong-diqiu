@@ -23,9 +23,50 @@ const DEG = Math.PI / 180
 
 /* ================= hero 模式（首页大地球）参数 ================= */
 
-/** 星空粒子数：实验室页面 2600；首页大地球留出大片黑底，加密到 24000 */
+/** 实验室页面单层星空粒子数（教学页保持原样，不做视差） */
 const LAB_STAR_COUNT = 2600
-const HERO_STAR_COUNT = 24000
+
+/**
+ * hero 模式的三层星空：远 / 中 / 近。
+ * radius 越大离相机越远；parallaxPx 是该层在鼠标视差下的最大屏幕位移（CSS 像素）。
+ */
+interface StarLayerSpec {
+  /** 星空球半径（世界单位） */
+  radius: number
+  /** 粒子数量 */
+  count: number
+  /** 粒子直径下限 / 上限（CSS 像素，实际再乘 devicePixelRatio） */
+  minSizePx: number
+  maxSizePx: number
+  /** 亮度系数（越小越暗） */
+  brightness: number
+  /** 鼠标视差最大位移（CSS 像素） */
+  parallaxPx: number
+  /** 暖色（偏黄）星占比，其余偏冷色 */
+  warmRatio: number
+}
+
+const HERO_STAR_LAYERS: readonly StarLayerSpec[] = [
+  // 远层：数量最多、颗粒最细、亮度柔和，铺出深空底色
+  { radius: 420, count: 45000, minSizePx: 1.2, maxSizePx: 2.6, brightness: 0.85, parallaxPx: 3.5, warmRatio: 0.12 },
+  // 中层：数量适中，冷暖星色略有差异
+  { radius: 300, count: 14000, minSizePx: 1.8, maxSizePx: 3.4, brightness: 1, parallaxPx: 7.5, warmRatio: 0.34 },
+  // 近层：数量少但更大更亮，形成肉眼可见的层次
+  { radius: 170, count: 3000, minSizePx: 2.6, maxSizePx: 5, brightness: 1.25, parallaxPx: 14, warmRatio: 0.45 },
+]
+
+/** hero 模式地球自身的视差位移上限（CSS 像素） */
+const HERO_EARTH_PARALLAX_PX = 4
+/** 视差插值速度（越大跟随越快） */
+const PARALLAX_LERP = 3.2
+
+/** 已创建的一层星空（拿住半径与视差幅度，供每帧位移用） */
+interface StarLayerRef {
+  points: THREE.Points
+  radius: number
+  parallaxPx: number
+}
+
 /** 窄屏断点（与首页 CSS 的 768px 断点保持一致） */
 const HERO_NARROW_WIDTH = 768
 /** 自转一圈的秒数 */
@@ -37,8 +78,15 @@ const HERO_RAMP_MS = 1200
 
 /* ================= 贴图源（依次回退，全部失败才降级/报错） ================= */
 
+/**
+ * 本地贴图目录：public/textures/ 下的文件会被 Vite 原样复制到 dist/textures/。
+ * 用 BASE_URL 拼接，兼容 base: './' 的构建产物与 Hash 路由（按当前文档路径解析）。
+ */
+const LOCAL_TEXTURE_BASE = `${import.meta.env.BASE_URL}textures/`
+
 /** 昼面：NASA Blue Marble 类卫星贴图（three.js / three-globe 仓库内的 NASA 素材） */
 const DAY_TEXTURE_SOURCES: readonly string[] = [
+  `${LOCAL_TEXTURE_BASE}earth-day.jpg`,
   'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_atmos_2048.jpg',
   'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_atmos_2048.jpg',
   'https://registry.npmmirror.com/three-globe/2.31.1/files/example/img/earth-blue-marble.jpg',
@@ -49,6 +97,7 @@ const DAY_TEXTURE_SOURCES: readonly string[] = [
 
 /** 夜面：城市灯光贴图 */
 const NIGHT_TEXTURE_SOURCES: readonly string[] = [
+  `${LOCAL_TEXTURE_BASE}earth-night.png`,
   'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_lights_2048.png',
   'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_lights_2048.png',
   'https://registry.npmmirror.com/three-globe/2.31.1/files/example/img/earth-night.jpg',
@@ -57,6 +106,7 @@ const NIGHT_TEXTURE_SOURCES: readonly string[] = [
 
 /** 云层 */
 const CLOUD_TEXTURE_SOURCES: readonly string[] = [
+  `${LOCAL_TEXTURE_BASE}earth-clouds.png`,
   'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r160/examples/textures/planets/earth_clouds_1024.png',
   'https://raw.githubusercontent.com/mrdoob/three.js/r160/examples/textures/planets/earth_clouds_1024.png',
 ]
@@ -251,6 +301,46 @@ function buildStars(scene: THREE.Scene, pixelRatio: number, count: number): THRE
     col[i * 3 + 1] = b * 0.9
     col[i * 3 + 2] = b * (1.0 - 0.14 * tint)
     size[i] = (1.1 + Math.pow(Math.random(), 3) * 2.4) * pixelRatio
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
+  geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
+  geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
+  geo.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1))
+  const mat = makePointMaterial(0)
+  mat.depthTest = false
+  const stars = new THREE.Points(geo, mat)
+  stars.frustumCulled = false
+  stars.renderOrder = -10
+  scene.add(stars)
+  return stars
+}
+
+/**
+ * hero 模式单层星空：在半径为 spec.radius 的球面上均匀撒点。
+ * 三层分别用不同半径、尺寸与亮度，配合视差形成远 / 中 / 近的纵深感；
+ * 实验室页面仍用上面的单层 buildStars，不引入额外层次干扰教学。
+ */
+function buildStarLayer(scene: THREE.Scene, pixelRatio: number, spec: StarLayerSpec): THREE.Points {
+  const n = spec.count
+  const pos = new Float32Array(n * 3)
+  const col = new Float32Array(n * 3)
+  const size = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const u = Math.random() * 2 - 1
+    const a = Math.random() * Math.PI * 2
+    const s = Math.sqrt(1 - u * u)
+    pos[i * 3] = spec.radius * s * Math.cos(a)
+    pos[i * 3 + 1] = spec.radius * u
+    pos[i * 3 + 2] = spec.radius * s * Math.sin(a)
+    const brightness = spec.brightness * (0.2 + Math.pow(Math.random(), 2.2) * 0.8)
+    const warm = Math.random() < spec.warmRatio
+    // 暖色偏黄、冷色偏蓝，做很轻的色温差异
+    col[i * 3] = brightness * (warm ? 1 : 0.82)
+    col[i * 3 + 1] = brightness * 0.9
+    col[i * 3 + 2] = brightness * (warm ? 0.74 : 1)
+    size[i] =
+      (spec.minSizePx + Math.pow(Math.random(), 3) * (spec.maxSizePx - spec.minSizePx)) * pixelRatio
   }
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
@@ -691,6 +781,10 @@ interface GlobeRuntime {
   disposed: boolean
   /** 本次挂载是否处于 hero 模式 */
   hero: boolean
+  /** hero 模式的三层星空（实验室页面为空数组） */
+  starLayers: StarLayerRef[]
+  /** 重新计算视差是否可用（窗口尺寸 / 媒体查询变化时调用） */
+  refreshParallax: (() => void) | null
 }
 
 const view = {
@@ -778,6 +872,8 @@ function resize(): void {
   }
   runtime.camera.updateProjectionMatrix()
   view.fit = computeFit(runtime)
+  // 视差是否可用与视口宽度有关（窄屏关闭），窗口尺寸变化时重新判定
+  runtime.refreshParallax?.()
   const scale = (height * runtime.pixelRatio) / 2 / Math.tan((runtime.camera.fov * DEG) / 2)
   runtime.scene.traverse((obj) => {
     const material = (obj as unknown as { material?: THREE.Material | THREE.Material[] }).material
@@ -811,6 +907,110 @@ function resetView(): void {
   view.tTheta += Math.atan2(Math.sin(delta), Math.cos(delta))
   view.tPhi = view.homePhi
   view.tZoom = 1
+}
+
+/* ================= hero 鼠标视差 ================= */
+
+/** 视差插值状态：target 来自指针，x / y 是平滑后的当前值（-1..1） */
+const parallax = { targetX: 0, targetY: 0, x: 0, y: 0 }
+/** 复用向量：相机右 / 上方向（每帧从 camera.matrixWorld 的列向量刷新，不重复 new） */
+const _camRight = new THREE.Vector3()
+const _camUp = new THREE.Vector3()
+/** 当前是否允许视差（hero + 非窄屏 + 未开启减少动效） */
+let parallaxEnabled = false
+/** 是否为精细指针（鼠标 / 触控笔）；触屏走自主漂移 */
+let hasFinePointer = true
+
+/**
+ * hero 模式下监听指针与媒体查询。
+ * - 鼠标移动：记录归一化偏移，交给 updateParallax 平滑处理
+ * - 拖拽地球时：把偏移归零，避免和旋转手感打架
+ * - prefers-reduced-motion 或窄屏：完全关闭位移
+ */
+function setupParallax(runtime: GlobeRuntime): void {
+  const mqReduced = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const mqFine = window.matchMedia('(pointer: fine)')
+
+  const refresh = (): void => {
+    hasFinePointer = mqFine.matches
+    parallaxEnabled = runtime.hero && !mqReduced.matches && runtime.viewW >= HERO_NARROW_WIDTH
+    if (!parallaxEnabled) {
+      parallax.targetX = 0
+      parallax.targetY = 0
+    }
+  }
+
+  const onPointerMove = (event: PointerEvent): void => {
+    if (!parallaxEnabled || !hasFinePointer) return
+    if (drag) {
+      parallax.targetX = 0
+      parallax.targetY = 0
+      return
+    }
+    parallax.targetX = (event.clientX / Math.max(1, window.innerWidth)) * 2 - 1
+    parallax.targetY = (event.clientY / Math.max(1, window.innerHeight)) * 2 - 1
+  }
+
+  window.addEventListener('pointermove', onPointerMove, { passive: true })
+  mqReduced.addEventListener('change', refresh)
+  mqFine.addEventListener('change', refresh)
+
+  runtime.cleanups.push(
+    () => window.removeEventListener('pointermove', onPointerMove),
+    () => mqReduced.removeEventListener('change', refresh),
+    () => mqFine.removeEventListener('change', refresh),
+    () => {
+      parallax.x = 0
+      parallax.y = 0
+      parallax.targetX = 0
+      parallax.targetY = 0
+      parallaxEnabled = false
+    },
+  )
+  runtime.refreshParallax = refresh
+  refresh()
+}
+
+/**
+ * 每帧：把归一化偏移 lerp 平滑后反向施加到三层星空与地球。
+ * 位移沿相机当前的右 / 上方向（camera.matrixWorld 的第 0 / 1 列）换算：
+ *   世界位移 = 屏幕像素 × 该层到相机的距离 / 焦距
+ * 这样任意机位角度下左右都是屏幕水平、上下都是屏幕垂直，
+ * 不会再因为初始机位在 -Z 侧看原点而把水平位移变成深度方向；
+ * 同时半径越小的“近层”在同一世界位移下屏幕移动越大，天然形成纵深感。
+ */
+function updateParallax(runtime: GlobeRuntime, dt: number, now: number): void {
+  // 触屏 / 粗指针（宽屏平板）没有鼠标输入：改用极缓慢的自主漂移
+  if (parallaxEnabled && !hasFinePointer) {
+    const t = now / 1000
+    parallax.targetX = Math.sin(t * 0.11) * 0.6
+    parallax.targetY = Math.sin(t * 0.083 + 1.2) * 0.45
+  }
+
+  const k = 1 - Math.exp(-dt * PARALLAX_LERP)
+  parallax.x += (parallax.targetX - parallax.x) * k
+  parallax.y += (parallax.targetY - parallax.y) * k
+  if (Math.abs(parallax.x) < 0.0005) parallax.x = 0
+  if (Math.abs(parallax.y) < 0.0005) parallax.y = 0
+
+  // 先刷新相机世界矩阵，再取右 / 上向量：只用复用向量，不每帧 new
+  runtime.camera.updateMatrixWorld()
+  _camRight.setFromMatrixColumn(runtime.camera.matrixWorld, 0)
+  _camUp.setFromMatrixColumn(runtime.camera.matrixWorld, 1)
+
+  const focal = runtime.viewH / 2 / Math.tan((runtime.camera.fov * DEG) / 2)
+  // 反向视差：指针向右 → 场景沿相机右向量反向（向左）；指针向下 → 场景沿相机上向量（向上）
+  for (const layer of runtime.starLayers) {
+    const worldPerPx = layer.radius / focal
+    const dx = parallax.x * layer.parallaxPx * worldPerPx
+    const dy = parallax.y * layer.parallaxPx * worldPerPx
+    layer.points.position.copy(_camRight).multiplyScalar(-dx).addScaledVector(_camUp, dy)
+  }
+
+  const earthWorldPerPx = runtime.camera.position.length() / focal
+  const ex = parallax.x * HERO_EARTH_PARALLAX_PX * earthWorldPerPx
+  const ey = parallax.y * HERO_EARTH_PARALLAX_PX * earthWorldPerPx
+  runtime.earthGroup.position.copy(_camRight).multiplyScalar(-ex).addScaledVector(_camUp, ey)
 }
 
 /* ================= 太阳与图层 ================= */
@@ -1262,6 +1462,7 @@ function frame(now: number): void {
 
   updateCamera(dt)
   if (runtime.hero) {
+    updateParallax(runtime, dt, now)
     // 自转：拖动时停，松手 3 秒后缓入恢复；绕倾斜后的地轴旋转，星空与晨昏线不动
     const since = now - heroResumeAt
     if (!drag && since > 0) {
@@ -1375,7 +1576,8 @@ async function boot(): Promise<void> {
   renderer.setClearColor(props.hero ? 0x000000 : 0x050914, 1)
 
   const scene = new THREE.Scene()
-  const camera = new THREE.PerspectiveCamera(30, 1, 0.15, 400)
+  // far 放宽到 1200：hero 模式最远一层星空球半径 420，需要留在视锥内
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.15, 1200)
 
   const runtime: GlobeRuntime = {
     host,
@@ -1412,6 +1614,8 @@ async function boot(): Promise<void> {
     resizeObserver: null,
     disposed: false,
     hero: props.hero,
+    starLayers: [],
+    refreshParallax: null,
   }
   rt = runtime
 
@@ -1419,8 +1623,16 @@ async function boot(): Promise<void> {
   runtime.resizeObserver = new ResizeObserver(() => resize())
   runtime.resizeObserver.observe(host)
 
-  // 星空（hero 模式加密）
-  buildStars(scene, runtime.pixelRatio, props.hero ? HERO_STAR_COUNT : LAB_STAR_COUNT)
+  // 星空：hero 用远 / 中 / 近三层 + 鼠标视差；实验室页面保持单层
+  if (props.hero) {
+    for (const spec of HERO_STAR_LAYERS) {
+      const points = buildStarLayer(scene, runtime.pixelRatio, spec)
+      runtime.starLayers.push({ points, radius: spec.radius, parallaxPx: spec.parallaxPx })
+    }
+    setupParallax(runtime)
+  } else {
+    buildStars(scene, runtime.pixelRatio, LAB_STAR_COUNT)
+  }
 
   // 地轴倾斜 23.5°
   runtime.earthGroup.rotation.z = -AXIAL_TILT_DEG * DEG
@@ -1696,6 +1908,52 @@ defineExpose({ resetView })
   bottom: var(--space-3);
   max-width: min(340px, 70vw);
   text-align: right;
+}
+
+/*
+ * 窄屏 hero：地球在上半屏，下半屏是首页标题与三个入口。
+ * 遮罩只占上半屏，报错信息内部滚动，绝不向下溢出遮挡标题与入口卡片。
+ */
+@media (max-width: 767.98px) {
+  .globe.is-hero .globe__overlay {
+    inset: 0 0 50% 0;
+    padding: var(--space-3);
+  }
+
+  .globe.is-hero .globe__overlay-box {
+    left: 50%;
+    top: 50%;
+    width: min(420px, 92%);
+    max-height: calc(100% - 12px);
+    overflow-y: auto;
+    gap: var(--space-2);
+  }
+
+  .globe.is-hero .globe__overlay-title {
+    font-size: var(--text-base);
+  }
+
+  .globe.is-hero .globe__overlay-detail {
+    max-height: 32vh;
+    overflow-y: auto;
+    padding: var(--space-2) var(--space-3);
+    font-size: 11px;
+    line-height: 1.6;
+    width: 100%;
+  }
+
+  .globe.is-hero .globe__retry {
+    padding: 5px 14px;
+    font-size: var(--text-xs);
+  }
+
+  .globe.is-hero .globe__warnings {
+    right: var(--space-3);
+    top: var(--space-2);
+    bottom: auto;
+    max-width: min(300px, 80vw);
+    font-size: 11px;
+  }
 }
 
 .globe__canvas {

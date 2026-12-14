@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import GlobeCanvas from '@/components/GlobeCanvas.vue'
 
@@ -35,6 +36,75 @@ const labs: LabEntry[] = [
 
 /** 首页地球使用今天的真实日期，晨昏线按今天计算 */
 const today = new Date()
+
+/* ================= 入口卡片 3D 倾斜 ================= */
+
+/** 最大倾斜角（度），硬上限 6°，保证不夸张 */
+const TILT_MAX_DEG = 6
+/** 窄屏断点，与样式里的 768px 保持一致 */
+const TILT_MIN_WIDTH = 768
+
+/** 当前环境是否允许倾斜：宽屏 + 精细指针 + 未开启减少动效 */
+const tiltEnabled = ref(false)
+
+let mqHover: MediaQueryList | null = null
+let mqReducedMotion: MediaQueryList | null = null
+
+function refreshTiltPreference(): void {
+  tiltEnabled.value =
+    window.innerWidth >= TILT_MIN_WIDTH &&
+    mqHover?.matches === true &&
+    mqReducedMotion?.matches === false
+}
+
+const clampUnit = (value: number): number => Math.min(1, Math.max(-1, value))
+
+/** 指针在卡片内的相对位置 → 绕 X / Y 轴倾斜，最大 6° */
+function onEntryMove(event: PointerEvent): void {
+  if (!tiltEnabled.value) return
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  if (rect.width === 0 || rect.height === 0) return
+  const px = clampUnit(((event.clientX - rect.left) / rect.width) * 2 - 1)
+  const py = clampUnit(((event.clientY - rect.top) / rect.height) * 2 - 1)
+  el.style.setProperty('--tilt-x', `${(-py * TILT_MAX_DEG).toFixed(2)}deg`)
+  el.style.setProperty('--tilt-y', `${(px * TILT_MAX_DEG).toFixed(2)}deg`)
+  // 高光跟随指针
+  el.style.setProperty('--mx', `${(((px + 1) / 2) * 100).toFixed(1)}%`)
+  el.style.setProperty('--my', `${(((py + 1) / 2) * 100).toFixed(1)}%`)
+  el.classList.add('is-tilting')
+}
+
+function onEntryLeave(event: PointerEvent): void {
+  const el = event.currentTarget as HTMLElement | null
+  if (!el) return
+  el.classList.remove('is-tilting')
+  el.style.setProperty('--tilt-x', '0deg')
+  el.style.setProperty('--tilt-y', '0deg')
+}
+
+const mediaCleanups: Array<() => void> = []
+
+onMounted(() => {
+  mqHover = window.matchMedia('(hover: hover) and (pointer: fine)')
+  mqReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const onChange = (): void => refreshTiltPreference()
+  mqHover.addEventListener('change', onChange)
+  mqReducedMotion.addEventListener('change', onChange)
+  window.addEventListener('resize', onChange)
+  refreshTiltPreference()
+  mediaCleanups.push(
+    () => mqHover?.removeEventListener('change', onChange),
+    () => mqReducedMotion?.removeEventListener('change', onChange),
+    () => window.removeEventListener('resize', onChange),
+  )
+})
+
+onBeforeUnmount(() => {
+  for (const cleanup of mediaCleanups) cleanup()
+  mediaCleanups.length = 0
+})
 </script>
 
 <template>
@@ -53,7 +123,15 @@ const today = new Date()
       </header>
 
       <nav class="home__labs" aria-label="实验室入口">
-        <RouterLink v-for="lab in labs" :key="lab.to" class="entry" :to="lab.to">
+        <RouterLink
+          v-for="lab in labs"
+          :key="lab.to"
+          class="entry"
+          :class="{ 'entry--tiltable': tiltEnabled }"
+          :to="lab.to"
+          @pointermove="onEntryMove"
+          @pointerleave="onEntryLeave"
+        >
           <span class="entry__head">
             <span class="entry__index">{{ lab.index }}</span>
             <span class="entry__title">{{ lab.title }}</span>
@@ -157,11 +235,21 @@ const today = new Date()
 }
 
 .entry {
+  /* 3D 倾斜与悬停位移都用变量驱动：倾斜角由 JS 写入，悬停位移由 CSS 写入 */
+  --tilt-x: 0deg;
+  --tilt-y: 0deg;
+  --entry-tx: 0px;
+  --mx: 50%;
+  --my: 50%;
+  position: relative;
   display: block;
   padding: 14px 18px 14px 20px;
   border: 1px solid rgba(150, 195, 255, 0.22);
   border-radius: var(--radius-md);
   background: rgba(255, 255, 255, 0.025);
+  overflow: hidden;
+  transform: perspective(900px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y))
+    translateX(var(--entry-tx));
   transition:
     transform var(--dur-normal) var(--ease-out),
     border-color var(--dur-normal) var(--ease-out),
@@ -169,9 +257,42 @@ const today = new Date()
     box-shadow var(--dur-normal) var(--ease-out);
 }
 
+/* 跟随指针的极淡青色高光，避免倾斜时卡片显得扁平 */
+.entry::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    220px circle at var(--mx) var(--my),
+    rgba(95, 227, 255, 0.16),
+    transparent 70%
+  );
+  transition: opacity var(--dur-normal) var(--ease-out);
+}
+
+.entry--tiltable:hover::after {
+  opacity: 1;
+}
+
+.entry--tiltable {
+  will-change: transform;
+}
+
+/* 倾斜时用短过渡，跟手；离开卡片后回到基类的 0.28s，平滑复位 */
+.entry--tiltable.is-tilting {
+  transition:
+    transform 90ms linear,
+    border-color var(--dur-normal) var(--ease-out),
+    background-color var(--dur-normal) var(--ease-out),
+    box-shadow var(--dur-normal) var(--ease-out);
+}
+
 .entry:hover,
 .entry:focus-visible {
-  transform: translateX(6px);
+  --entry-tx: 6px;
   border-color: var(--color-cyan-line);
   background: rgba(95, 227, 255, 0.08);
   box-shadow:
@@ -297,7 +418,13 @@ const today = new Date()
 
   .entry:hover,
   .entry:focus-visible {
-    transform: none;
+    --entry-tx: 0px;
+  }
+
+  /* 窄屏不做 3D 倾斜（JS 已禁用），这里再兜底清掉残留角度 */
+  .entry {
+    --tilt-x: 0deg;
+    --tilt-y: 0deg;
   }
 
   .entry__title {
