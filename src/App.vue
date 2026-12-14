@@ -35,6 +35,9 @@ const labs = [
     <main class="app__main">
       <RouterView />
     </main>
+
+    <!-- 模拟页底角的常驻声明：不拦截指针，不遮挡交互控件 -->
+    <p v-if="!isHome" class="app__note">教学示意模型，非真实气象与海洋数据</p>
   </div>
 </template>
 
@@ -57,6 +60,23 @@ const labs = [
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+}
+
+/* ---------- 非首页：实验室壳层与底角声明 ---------- */
+.app--chrome {
+  position: relative;
+}
+
+.app__note {
+  position: absolute;
+  right: var(--space-5);
+  bottom: var(--space-3);
+  z-index: var(--z-header);
+  margin: 0;
+  font-size: var(--text-xs);
+  letter-spacing: 0.06em;
+  color: rgba(142, 164, 200, 0.5);
+  pointer-events: none;
 }
 
 /* ---------- 实验室顶部导航 ---------- */
@@ -153,6 +173,13 @@ const labs = [
 
   .topnav__lab {
     padding: 6px 10px;
+  }
+
+  /* 窄屏面板贴底，声明收进面板底部内边距里，不压面板文字 */
+  .app__note {
+    right: var(--space-5);
+    bottom: 20px;
+    font-size: 11px;
   }
 }
 </style>

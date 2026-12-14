@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { RouterLink } from 'vue-router'
 import GlobeCanvas from '@/components/GlobeCanvas.vue'
 import type { CityClickPayload } from '@/components/globe/types'
 import { formatClock, formatDayLength, formatLatitude } from '@/composables/useSolar'
@@ -28,7 +27,6 @@ function onCityClick(payload: CityClickPayload): void {
     </div>
 
     <aside class="lab-panel glass">
-      <RouterLink class="lab-back" to="/">← 返回大厅</RouterLink>
       <h1 class="lab-title">实验室 1 · 地球运动</h1>
       <p class="lab-desc">
         拖动地球旋转、滚轮缩放。点击城市标记，可以看到该城市今天的昼长与此刻的昼夜状态。

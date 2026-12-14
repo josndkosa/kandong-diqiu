@@ -139,7 +139,9 @@ onBeforeUnmount(() => {
               <path d="M3 8h9M8.6 4.6 12 8l-3.4 3.4" />
             </svg>
           </span>
-          <span class="entry__verify">你将亲手验证：{{ lab.verify }}</span>
+          <span class="entry__verify">
+            <span class="entry__verify-tag">你将亲手验证</span>{{ lab.verify }}
+          </span>
         </RouterLink>
       </nav>
 
@@ -206,11 +208,25 @@ onBeforeUnmount(() => {
   display: none;
 }
 
+/* ---------- 首屏入场：标题 → 副标题与导语 → 三张卡片，依次淡入微上浮 ---------- */
+@keyframes home-rise {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
 .home__title {
   font-size: clamp(48px, 7.2vw, 104px);
   font-weight: 700;
   line-height: 1.08;
   letter-spacing: 0.06em;
+  animation: home-rise 0.4s var(--ease-out) backwards;
 }
 
 .home__subtitle {
@@ -218,6 +234,7 @@ onBeforeUnmount(() => {
   font-size: clamp(18px, 1.9vw, 26px);
   letter-spacing: 0.32em;
   color: var(--color-cyan);
+  animation: home-rise 0.4s var(--ease-out) 0.07s backwards;
 }
 
 .home__lead {
@@ -225,6 +242,7 @@ onBeforeUnmount(() => {
   font-size: clamp(15px, 1.25vw, 18px);
   letter-spacing: 0.04em;
   color: var(--color-text-soft);
+  animation: home-rise 0.4s var(--ease-out) 0.07s backwards;
 }
 
 /* ---------- 实验室入口 ---------- */
@@ -246,7 +264,12 @@ onBeforeUnmount(() => {
   padding: 14px 18px 14px 20px;
   border: 1px solid rgba(150, 195, 255, 0.22);
   border-radius: var(--radius-md);
-  background: rgba(255, 255, 255, 0.025);
+  /* 半透明深空玻璃底：压住卡片背后的亮星，不干扰文字阅读 */
+  background-color: rgba(6, 12, 26, 0.54);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  /* 顶部 1px 内部微光边 */
+  box-shadow: inset 0 1px 0 rgba(190, 225, 255, 0.1);
   overflow: hidden;
   transform: perspective(900px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y))
     translateX(var(--entry-tx));
@@ -255,6 +278,20 @@ onBeforeUnmount(() => {
     border-color var(--dur-normal) var(--ease-out),
     background-color var(--dur-normal) var(--ease-out),
     box-shadow var(--dur-normal) var(--ease-out);
+  /* 入场用 translate / opacity，不覆盖上面的 transform（倾斜与悬停位移照常生效） */
+  animation: home-rise 0.4s var(--ease-out) backwards;
+}
+
+.entry:nth-child(1) {
+  animation-delay: 0.14s;
+}
+
+.entry:nth-child(2) {
+  animation-delay: 0.21s;
+}
+
+.entry:nth-child(3) {
+  animation-delay: 0.28s;
 }
 
 /* 跟随指针的极淡青色高光，避免倾斜时卡片显得扁平 */
@@ -294,8 +331,9 @@ onBeforeUnmount(() => {
 .entry:focus-visible {
   --entry-tx: 6px;
   border-color: var(--color-cyan-line);
-  background: rgba(95, 227, 255, 0.08);
+  background-color: rgba(16, 34, 58, 0.62);
   box-shadow:
+    inset 0 1px 0 rgba(190, 225, 255, 0.18),
     0 14px 40px rgba(0, 0, 0, 0.6),
     0 0 0 1px rgba(95, 227, 255, 0.12);
 }
@@ -351,10 +389,36 @@ onBeforeUnmount(() => {
   color: var(--color-text-soft);
 }
 
+/* “你将亲手验证”前缀：小标签样式，与后面的具体描述拉开主次 */
+.entry__verify-tag {
+  display: inline-block;
+  margin-right: 8px;
+  padding: 0 7px;
+  border: 1px solid rgba(95, 227, 255, 0.3);
+  border-radius: var(--radius-pill);
+  background: rgba(95, 227, 255, 0.08);
+  color: #a9ecff;
+  font-size: 11px;
+  line-height: 18px;
+  letter-spacing: 0.08em;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+
 .home__foot {
   font-size: var(--text-xs);
   letter-spacing: 0.08em;
   color: rgba(142, 164, 200, 0.7);
+}
+
+/* 减少动效：跳过入场动画，直接完整展示 */
+@media (prefers-reduced-motion: reduce) {
+  .home__title,
+  .home__subtitle,
+  .home__lead,
+  .entry {
+    animation: none;
+  }
 }
 
 /* 中等宽度（768–1100px）：文字栏变窄，标题与内边距相应收紧，避免换行 */

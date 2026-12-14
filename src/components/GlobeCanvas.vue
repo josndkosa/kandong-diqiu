@@ -114,14 +114,18 @@ const CLOUD_TEXTURE_SOURCES: readonly string[] = [
 /* ================= 着色器（沿用 S0） ================= */
 
 const EARTH_VERT = /* glsl */ `
+uniform vec3 uSun;
 varying vec2 vUv;
 varying vec3 vN;
 varying vec3 vNv;
 varying vec3 vPv;
+varying vec3 vSunV;
 void main() {
   vUv = uv;
   vN = normalize(normal);
   vNv = normalize(normalMatrix * normal);
+  // 太阳方向换到视空间，供海洋镜面反光求半角向量
+  vSunV = normalize(mat3(viewMatrix) * (mat3(modelMatrix) * uSun));
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   vPv = mv.xyz;
   gl_Position = projectionMatrix * mv;
@@ -136,21 +140,42 @@ varying vec2 vUv;
 varying vec3 vN;
 varying vec3 vNv;
 varying vec3 vPv;
+varying vec3 vSunV;
 void main() {
   vec3 N = normalize(vN);
   float d = dot(N, uSun);
   vec3 day = texture2D(dayMap, vUv).rgb;
   vec3 lights = texture2D(nightMap, vUv).rgb;
-  float dayAmt = smoothstep(-0.10, 0.16, d);            // 晨昏线处平滑过渡
+  float dayAmt = smoothstep(-0.10, 0.16, d);            // 晨昏线处平滑过渡（几何位置不变）
   vec3 dayCol = day * (0.34 + 0.92 * pow(clamp(d, 0.0, 1.0), 0.75));
   dayCol = 1.0 - exp(-dayCol * 1.55);
   vec3 nightCol = vec3(0.006, 0.011, 0.026) + day * 0.05; // 夜面贴图缺失时的暗色夜面
   nightCol += pow(lights, vec3(0.9)) * vec3(2.1, 1.75, 1.2) * uNight;
   vec3 col = mix(nightCol, dayCol, dayAmt);
-  float tw = exp(-pow((d - 0.01) / 0.11, 2.0));
-  col += vec3(0.34, 0.14, 0.04) * tw * 0.22;              // 晨昏线附近微弱暖色
-  float fres = pow(1.0 - clamp(dot(normalize(vNv), normalize(-vPv)), 0.0, 1.0), 2.6);
-  col += vec3(0.16, 0.40, 0.90) * fres * (0.06 + 0.50 * dayAmt);
+
+  vec3 V = normalize(-vPv);
+  vec3 Nv = normalize(vNv);
+  float ndv = clamp(dot(Nv, V), 0.0, 1.0);
+
+  // 晨昏暖光：窄而柔的一条带，随地表亮度起伏，向夜侧偏暗红
+  float tw = exp(-pow((d - 0.015) / 0.085, 2.0));
+  vec3 twilight = mix(vec3(0.26, 0.09, 0.03), vec3(0.42, 0.19, 0.07), smoothstep(-0.06, 0.12, d));
+  col += twilight * tw * 0.20 * (0.45 + 0.55 * clamp(dot(day, vec3(0.3333)) * 4.0, 0.0, 1.0));
+
+  // 边缘大气蓝光：夜侧更暗更蓝，昼侧更亮；晨昏处的边缘带一点暖色散射
+  float fres = pow(1.0 - ndv, 3.0);
+  col += mix(vec3(0.08, 0.22, 0.56), vec3(0.20, 0.46, 0.96), dayAmt) * fres * (0.05 + 0.58 * dayAmt);
+  col += vec3(0.42, 0.20, 0.08) * pow(1.0 - ndv, 4.0) * tw * 0.30;
+
+  // 海洋掩码（无需新贴图）：蓝通道相对红绿通道的优势越大越像深海；
+  // 再要求蓝通道本身有足够亮度，把暗色森林与冰盖排除在外
+  float blueLead = (day.b - max(day.r, day.g)) / max(day.b, 0.0001);
+  float ocean = smoothstep(0.50, 0.60, blueLead) * smoothstep(0.034, 0.046, day.b);
+  // 克制的 Blinn-Phong 高光：只在昼面靠近直射区的海面上柔和泛起
+  vec3 H = normalize(normalize(vSunV) + V);
+  float spec = pow(max(dot(Nv, H), 0.0), 56.0);
+  col += vec3(1.0, 0.95, 0.86) * spec * ocean * smoothstep(0.30, 0.85, d) * 0.26;
+
   gl_FragColor = vec4(col, 1.0);
   #include <colorspace_fragment>
 }`
@@ -164,8 +189,10 @@ varying vec3 vNv;
 void main() {
   float f = clamp(-normalize(vNv).z * uK, 0.0, 1.0);       // 0 = 光晕外缘，1 = 地球边缘
   float sunAmt = smoothstep(-0.45, 0.35, dot(normalize(vN), uSun));
-  float a = pow(f, 2.6) * (0.20 + 0.80 * sunAmt);
-  gl_FragColor = vec4(uColor * a, 1.0);
+  // 贴边一圈更亮更细，向外是一层更宽更淡的晕
+  float a = (pow(f, 3.2) * 0.72 + pow(f, 1.5) * 0.28) * (0.18 + 0.82 * sunAmt);
+  vec3 tint = mix(uColor, vec3(0.60, 0.80, 1.0), pow(f, 5.0) * sunAmt * 0.45);
+  gl_FragColor = vec4(tint * a, 1.0);
   #include <colorspace_fragment>
 }`
 
@@ -186,8 +213,11 @@ const POINT_VERT = /* glsl */ `
 attribute vec3 aColor;
 attribute float aSize;
 attribute float aAlpha;
+attribute float aPhase;
 uniform float uScale;
 uniform float uMode;                                       // uMode: 1 = 透视缩放（世界单位），0 = 像素
+uniform float uTime;
+uniform float uTwinkle;
 varying vec3 vColor;
 varying float vAlpha;
 void main() {
@@ -200,6 +230,8 @@ void main() {
     vec3 n = normalize(mat3(modelMatrix) * position);
     vec3 toCam = normalize(cameraPosition - (modelMatrix * vec4(position, 1.0)).xyz);
     vAlpha *= smoothstep(0.08, 0.36, dot(n, toCam));
+  } else {                                                 // 星空微闪烁：每颗星独立相位，极缓慢的亮度呼吸
+    vAlpha *= 1.0 + uTwinkle * sin(uTime * (0.35 + aPhase * 0.5) + aPhase * 6.2831853);
   }
 }`
 
@@ -221,9 +253,20 @@ function llVec(lat: number, lon: number, r = 1): THREE.Vector3 {
   return new THREE.Vector3(v.x, v.y, v.z)
 }
 
+/** 星空闪烁幅度：约 ±16% 的亮度呼吸 */
+const STAR_TWINKLE = 0.16
+/** 星空时间（秒）与闪烁幅度：所有点材质共用同一组 uniform，每帧只更新一次 */
+const starTime = { value: 0 }
+const starTwinkle = { value: STAR_TWINKLE }
+
 function makePointMaterial(mode: 0 | 1): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
-    uniforms: { uScale: { value: 500 }, uMode: { value: mode } },
+    uniforms: {
+      uScale: { value: 500 },
+      uMode: { value: mode },
+      uTime: starTime,
+      uTwinkle: starTwinkle,
+    },
     vertexShader: POINT_VERT,
     fragmentShader: POINT_FRAG,
     transparent: true,
@@ -288,6 +331,7 @@ function buildStars(scene: THREE.Scene, pixelRatio: number, count: number): THRE
   const pos = new Float32Array(n * 3)
   const col = new Float32Array(n * 3)
   const size = new Float32Array(n)
+  const phase = new Float32Array(n)
   for (let i = 0; i < n; i++) {
     const u = Math.random() * 2 - 1
     const a = Math.random() * Math.PI * 2
@@ -301,15 +345,16 @@ function buildStars(scene: THREE.Scene, pixelRatio: number, count: number): THRE
     col[i * 3 + 1] = b * 0.9
     col[i * 3 + 2] = b * (1.0 - 0.14 * tint)
     size[i] = (1.1 + Math.pow(Math.random(), 3) * 2.4) * pixelRatio
+    phase[i] = Math.random()
   }
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
   geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
   geo.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1))
-  const mat = makePointMaterial(0)
-  mat.depthTest = false
-  const stars = new THREE.Points(geo, mat)
+  geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1))
+  // depthTest 保持默认开启：地球的深度缓冲会挡住它背后的星星，暗面不被穿透
+  const stars = new THREE.Points(geo, makePointMaterial(0))
   stars.frustumCulled = false
   stars.renderOrder = -10
   scene.add(stars)
@@ -326,6 +371,7 @@ function buildStarLayer(scene: THREE.Scene, pixelRatio: number, spec: StarLayerS
   const pos = new Float32Array(n * 3)
   const col = new Float32Array(n * 3)
   const size = new Float32Array(n)
+  const phase = new Float32Array(n)
   for (let i = 0; i < n; i++) {
     const u = Math.random() * 2 - 1
     const a = Math.random() * Math.PI * 2
@@ -341,15 +387,16 @@ function buildStarLayer(scene: THREE.Scene, pixelRatio: number, spec: StarLayerS
     col[i * 3 + 2] = brightness * (warm ? 0.74 : 1)
     size[i] =
       (spec.minSizePx + Math.pow(Math.random(), 3) * (spec.maxSizePx - spec.minSizePx)) * pixelRatio
+    phase[i] = Math.random()
   }
   const geo = new THREE.BufferGeometry()
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3))
   geo.setAttribute('aColor', new THREE.BufferAttribute(col, 3))
   geo.setAttribute('aSize', new THREE.BufferAttribute(size, 1))
   geo.setAttribute('aAlpha', new THREE.BufferAttribute(new Float32Array(n).fill(1), 1))
-  const mat = makePointMaterial(0)
-  mat.depthTest = false
-  const stars = new THREE.Points(geo, mat)
+  geo.setAttribute('aPhase', new THREE.BufferAttribute(phase, 1))
+  // depthTest 保持默认开启：地球的深度缓冲会挡住它背后的星星，暗面不被穿透
+  const stars = new THREE.Points(geo, makePointMaterial(0))
   stars.frustumCulled = false
   stars.renderOrder = -10
   scene.add(stars)
@@ -723,6 +770,8 @@ const loadingText = ref('正在初始化 3D 场景…')
 const errorTitle = ref('')
 const errorDetail = ref('')
 const warnings = ref<string[]>([])
+/** hero 模式：用户是否已经实际拖动过地球（拖过之后隐藏交互提示） */
+const hasDragged = ref(false)
 
 /* 选中态只影响本组件内的视觉高亮，信息展示交给父组件 */
 const selectedCityId = ref<string | null>(null)
@@ -867,6 +916,7 @@ function resize(): void {
     runtime.camera.setViewOffset(width, height, width / 2 - frame.cx, height / 2 - frame.cy, width, height)
     runtime.host.style.setProperty('--hero-cx', `${frame.cx}px`)
     runtime.host.style.setProperty('--hero-cy', `${frame.cy}px`)
+    runtime.host.style.setProperty('--hero-r', `${frame.radius}px`)
   } else {
     runtime.camera.clearViewOffset()
   }
@@ -907,6 +957,25 @@ function resetView(): void {
   view.tTheta += Math.atan2(Math.sin(delta), Math.cos(delta))
   view.tPhi = view.homePhi
   view.tZoom = 1
+}
+
+/* ================= 星空闪烁开关 ================= */
+
+/**
+ * 星空微闪烁：prefers-reduced-motion 下把幅度设为 0，星空完全静止。
+ * 监听随运行时一起清理，不在组件卸载后残留。
+ */
+function setupTwinkle(runtime: GlobeRuntime): void {
+  const mq = window.matchMedia('(prefers-reduced-motion: reduce)')
+  const apply = (): void => {
+    starTwinkle.value = mq.matches ? 0 : STAR_TWINKLE
+  }
+  mq.addEventListener('change', apply)
+  runtime.cleanups.push(() => {
+    mq.removeEventListener('change', apply)
+    starTwinkle.value = STAR_TWINKLE
+  })
+  apply()
 }
 
 /* ================= hero 鼠标视差 ================= */
@@ -1386,6 +1455,7 @@ function bindEvents(runtime: GlobeRuntime): void {
     if (current && event.pointerId === current.id) {
       if (!current.moved && Math.hypot(event.clientX - current.sx, event.clientY - current.sy) > 4) {
         current.moved = true
+        hasDragged.value = true
       }
       if (current.moved) {
         const wpp =
@@ -1428,6 +1498,7 @@ function bindEvents(runtime: GlobeRuntime): void {
   }
 
   const onWheel = (event: WheelEvent): void => {
+    if (runtime.hero) return // 首页不缩放：滚轮只会破坏构图，仅保留拖动旋转
     event.preventDefault()
     heroResumeAt = performance.now() + HERO_RESUME_DELAY_MS
     const delta = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaY
@@ -1461,6 +1532,7 @@ function frame(now: number): void {
   runtime.lastTime = now
 
   updateCamera(dt)
+  starTime.value = now / 1000
   if (runtime.hero) {
     updateParallax(runtime, dt, now)
     // 自转：拖动时停，松手 3 秒后缓入恢复；绕倾斜后的地轴旋转，星空与晨昏线不动
@@ -1556,6 +1628,7 @@ async function boot(): Promise<void> {
   errorDetail.value = ''
   status.value = 'loading'
   loadingText.value = '正在初始化 3D 场景…'
+  hasDragged.value = false
 
   const host = hostRef.value
   const canvas = canvasRef.value
@@ -1633,6 +1706,7 @@ async function boot(): Promise<void> {
   } else {
     buildStars(scene, runtime.pixelRatio, LAB_STAR_COUNT)
   }
+  setupTwinkle(runtime)
 
   // 地轴倾斜 23.5°
   runtime.earthGroup.rotation.z = -AXIAL_TILT_DEG * DEG
@@ -1865,6 +1939,14 @@ defineExpose({ resetView })
     <ul v-if="warnings.length" class="globe__warnings">
       <li v-for="warning in warnings" :key="warning">{{ warning }}</li>
     </ul>
+
+    <!-- hero 模式的交互引导：拖动过地球后淡出 -->
+    <p v-if="hero" class="globe__hint" :class="{ 'is-hidden': hasDragged }">
+      <svg viewBox="0 0 14 14" aria-hidden="true">
+        <path d="M1.5 7h11M4.2 4.4 1.5 7l2.7 2.6M9.8 4.4 12.5 7l-2.7 2.6" />
+      </svg>
+      <span>拖动旋转地球</span>
+    </p>
   </div>
 </template>
 
@@ -1908,6 +1990,58 @@ defineExpose({ resetView })
   bottom: var(--space-3);
   max-width: min(340px, 70vw);
   text-align: right;
+}
+
+/* ---------- hero 交互引导：地球右下方一行极淡的小字 ---------- */
+.globe__hint {
+  position: absolute;
+  z-index: var(--z-overlay);
+  left: min(
+    calc(var(--hero-cx, 50%) + var(--hero-r, 0px) * 0.74),
+    calc(100% - 136px)
+  );
+  top: calc(var(--hero-cy, 50%) + var(--hero-r, 0px) * 0.74);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: var(--text-xs);
+  letter-spacing: 0.14em;
+  color: rgba(160, 186, 214, 0.62);
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  opacity: 1;
+  transition: opacity 0.6s var(--ease-out);
+}
+
+.globe__hint.is-hidden {
+  opacity: 0;
+}
+
+.globe__hint svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .globe__hint {
+    transition: none;
+  }
+}
+
+/* 窄屏：提示贴在地球右下、标题上方的空隙里，不压标题 */
+@media (max-width: 767.98px) {
+  .globe__hint {
+    left: auto;
+    right: var(--space-4);
+    top: calc(var(--hero-cy, 27%) + var(--hero-r, 0px) - 20px);
+  }
 }
 
 /*

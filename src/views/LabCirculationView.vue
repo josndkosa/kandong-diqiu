@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { RouterLink } from 'vue-router'
 import GlobeCanvas from '@/components/GlobeCanvas.vue'
 import type { CurrentClickPayload } from '@/components/globe/types'
 
@@ -27,7 +26,6 @@ function onCurrentClick(payload: CurrentClickPayload): void {
     </div>
 
     <aside class="lab-panel glass">
-      <RouterLink class="lab-back" to="/">← 返回大厅</RouterLink>
       <h1 class="lab-title">实验室 3 · 大气环流与气候</h1>
       <p class="lab-desc">
         拖动地球查看信风示意与黑潮。点击暖流，可以看到它对沿岸气候的影响。
