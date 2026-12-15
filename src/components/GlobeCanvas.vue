@@ -71,8 +71,14 @@ interface StarLayerRef {
 
 /** 窄屏断点（与首页 CSS 的 768px 断点保持一致） */
 const HERO_NARROW_WIDTH = 768
-/** 自转一圈的秒数 */
-const HERO_SPIN_PERIOD_S = 60
+/** 自转一圈的秒数（45 秒一昼夜：打开几秒内就能看清大洲跨过晨昏线） */
+const HERO_SPIN_PERIOD_S = 45
+/**
+ * hero 模式初始太阳直射经线（度）。
+ * 初始相机正对东亚 118°E，把太阳放到 196°（约 164°W，向东偏 78°），
+ * 于是首屏就是「左夜右昼」：左侧深邃夜景与金色城市灯光，中部斜贯晨昏线，右侧蔚蓝白昼。
+ */
+const HERO_SUN_INIT_LON = 196
 /** 松手后多久恢复自转（毫秒） */
 const HERO_RESUME_DELAY_MS = 3000
 /** 恢复自转时的缓入时长（毫秒），避免突然启动 */
@@ -911,8 +917,11 @@ interface GlobeRuntime {
   earth: THREE.Mesh
   earthMat: THREE.ShaderMaterial
   sunDir: THREE.Vector3
+  /** 云层专用太阳方向：sunDir 绕 Y 轴反向旋转云层自转角，保证云的晨昏线与地表严格对齐 */
+  cloudSunDir: THREE.Vector3
   uNight: { value: number }
   cloudMesh: THREE.Mesh | null
+  cloudMat: THREE.ShaderMaterial | null
   graticule: THREE.Group | null
   current: CurrentLayer | null
   winds: WindsLayer | null
@@ -951,6 +960,8 @@ interface GlobeRuntime {
   disposed: boolean
   /** 本次挂载是否处于 hero 模式 */
   hero: boolean
+  /** hero 模式累计自转角（度）：太阳在空间中静止，靠它让大陆穿行晨昏线 */
+  heroSpinDeg: number
   /** hero 模式的三层星空（实验室页面为空数组） */
   starLayers: StarLayerRef[]
   /** 重新计算视差是否可用（窗口尺寸 / 媒体查询变化时调用） */
@@ -976,6 +987,8 @@ let alive = false
 let drag: { id: number; x: number; y: number; sx: number; sy: number; moved: boolean } | null = null
 /** hero 模式：到了这个时刻（performance.now 时间轴）才恢复自转 */
 let heroResumeAt = 0
+/** hero 模式是否处于「减少动效」：为真时暂停自动自转，保持半昼半夜的静态构图 */
+let heroReducedMotion = false
 
 const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v))
 const smooth = (a: number, b: number, x: number): number => {
@@ -1174,6 +1187,7 @@ function setupParallax(runtime: GlobeRuntime): void {
 
   const refresh = (): void => {
     hasFinePointer = mqFine.matches
+    heroReducedMotion = mqReduced.matches
     parallaxEnabled = runtime.hero && !mqReduced.matches && runtime.viewW >= HERO_NARROW_WIDTH
     if (!parallaxEnabled) {
       parallax.targetX = 0
@@ -1257,22 +1271,41 @@ function updateParallax(runtime: GlobeRuntime, dt: number, now: number): void {
 /* ================= 太阳与图层 ================= */
 
 /**
+ * 云层太阳方向同步（零对象分配）：
+ * 云层网格在自己的本地坐标里额外绕 Y 转了 angle，所以它看到的太阳方向要把 sunDir
+ * 反向转回云层本地坐标，云层亮暗分界线才会与地表晨昏线严格对齐（长时间停留也不漂移）。
+ */
+function syncCloudSun(runtime: GlobeRuntime): void {
+  const cloud = runtime.cloudMesh
+  if (!cloud) return
+  const angle = cloud.rotation.y
+  const cos = Math.cos(angle)
+  const sin = Math.sin(angle)
+  const dir = runtime.sunDir
+  runtime.cloudSunDir.set(dir.x * cos - dir.z * sin, dir.y, dir.x * sin + dir.z * cos)
+}
+
+/**
  * 同步太阳方向与地球自转角。
  *
  * 非 hero 模式：着色器的 uSun 用 latLonToVector(δ, subsolarLon)（地球本体坐标），
  * 同时 spinGroup 绕倾斜地轴转过 (120 - subsolarLon)°。两者合起来的效果是
  * 太阳光照与晨昏线在空间中静止，大洲与城市真实穿行晨线 → 正午 → 昏线 → 黑夜。
+ *
+ * hero 模式：太阳初始放在 HERO_SUN_INIT_LON，之后随 heroSpinDeg 一起后退，
+ * 保证太阳在空间中静止；自转由 frame() 每帧驱动。
  */
 function syncSun(): void {
   const runtime = rt
   if (!runtime) return
   const dec = currentDeclination()
   runtime.declination = dec
-  const lon = currentSubsolarLon()
+  const lon = runtime.hero ? HERO_SUN_INIT_LON - runtime.heroSpinDeg : currentSubsolarLon()
   const dir = latLonToVector(dec, lon, 1)
   runtime.sunDir.set(dir.x, dir.y, dir.z)
   runtime.sunMarkerPos.copy(runtime.sunDir)
   if (!runtime.hero) runtime.spinGroup.rotation.y = (SUBSOLAR_LON_DEG - lon) * DEG
+  syncCloudSun(runtime)
   refreshMatrices()
 }
 
@@ -1919,14 +1952,22 @@ function frame(now: number): void {
   starTime.value = now / 1000
   if (runtime.hero) {
     updateParallax(runtime, dt, now)
-    // 自转：拖动时停，松手 3 秒后缓入恢复；绕倾斜后的地轴旋转，星空与晨昏线不动
+    // 自转：拖动时停，松手 3 秒后缓入恢复；开启减少动效时保持静态构图
     const since = now - heroResumeAt
-    if (!drag && since > 0) {
+    if (!drag && since > 0 && !heroReducedMotion) {
       const ramp = clamp(since / HERO_RAMP_MS, 0, 1)
-      runtime.spinGroup.rotateY((dt * Math.PI * 2 * ramp) / HERO_SPIN_PERIOD_S)
+      runtime.heroSpinDeg = (runtime.heroSpinDeg + (dt * 360 * ramp) / HERO_SPIN_PERIOD_S) % 360
+      runtime.spinGroup.rotation.y = runtime.heroSpinDeg * DEG
+      // 太阳在空间中静止：地球自转多少，太阳在地球本体坐标里就后退多少（原地复用 sunDir）
+      const dir = latLonToVector(runtime.declination, HERO_SUN_INIT_LON - runtime.heroSpinDeg, 1)
+      runtime.sunDir.set(dir.x, dir.y, dir.z)
+      runtime.sunMarkerPos.copy(runtime.sunDir)
     }
   }
-  if (runtime.cloudMesh && props.showClouds) runtime.cloudMesh.rotation.y += dt * 0.012
+  if (runtime.cloudMesh && props.showClouds) {
+    runtime.cloudMesh.rotation.y += dt * 0.012
+    syncCloudSun(runtime)
+  }
   if (runtime.winds && props.showWinds) updateWindsLayer(runtime.winds, now / 1000)
   if (runtime.current && props.showCurrent) updateCurrentLayer(runtime.current, now / 1000)
 
@@ -2051,8 +2092,10 @@ async function boot(): Promise<void> {
     earth: undefined as unknown as THREE.Mesh,
     earthMat: undefined as unknown as THREE.ShaderMaterial,
     sunDir: new THREE.Vector3(),
+    cloudSunDir: new THREE.Vector3(),
     uNight: { value: 0 },
     cloudMesh: null,
+    cloudMat: null,
     graticule: null,
     current: null,
     winds: null,
@@ -2084,6 +2127,7 @@ async function boot(): Promise<void> {
     resizeObserver: null,
     disposed: false,
     hero: props.hero,
+    heroSpinDeg: 0,
     starLayers: [],
     refreshParallax: null,
   }
@@ -2269,7 +2313,7 @@ async function boot(): Promise<void> {
       texture.wrapS = THREE.RepeatWrapping
       texture.anisotropy = anisotropy
       const cloudMat = new THREE.ShaderMaterial({
-        uniforms: { cloudMap: { value: texture }, uSun: { value: runtime.sunDir } },
+        uniforms: { cloudMap: { value: texture }, uSun: { value: runtime.cloudSunDir } },
         vertexShader: EARTH_VERT,
         fragmentShader: CLOUD_FRAG,
         transparent: true,
@@ -2279,6 +2323,8 @@ async function boot(): Promise<void> {
       cloudMesh.visible = props.showClouds
       runtime.spinGroup.add(cloudMesh)
       runtime.cloudMesh = cloudMesh
+      runtime.cloudMat = cloudMat
+      syncCloudSun(runtime)
       applyLayers()
     },
     () => {
