@@ -90,10 +90,10 @@ const labs = [
   gap: 6px 20px;
   min-height: 52px;
   padding: 8px var(--space-5);
-  border-bottom: 1px solid var(--color-line-soft);
-  background: rgba(5, 9, 20, 0.84);
-  -webkit-backdrop-filter: blur(14px);
-  backdrop-filter: blur(14px);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(5, 9, 18, 0.72);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
 }
 
 .topnav__home {
@@ -132,25 +132,22 @@ const labs = [
   align-items: baseline;
   gap: var(--space-2);
   padding: 6px 12px;
-  border: 1px solid transparent;
   border-radius: var(--radius-pill);
   font-size: var(--text-sm);
   color: var(--color-muted);
   white-space: nowrap;
   transition:
     color var(--dur-fast) var(--ease-out),
-    border-color var(--dur-fast) var(--ease-out),
     background-color var(--dur-fast) var(--ease-out);
 }
 
 .topnav__lab:hover {
-  border-color: var(--color-line);
+  background: var(--surface-soft);
   color: var(--color-text);
 }
 
 .topnav__lab.router-link-exact-active {
-  border-color: var(--color-cyan-line);
-  background: var(--color-cyan-soft);
+  background: rgba(95, 227, 255, 0.13);
   color: var(--color-cyan);
 }
 

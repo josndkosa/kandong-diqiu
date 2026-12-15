@@ -261,15 +261,15 @@ onBeforeUnmount(() => {
   --my: 50%;
   position: relative;
   display: block;
-  padding: 14px 18px 14px 20px;
-  border: 1px solid rgba(150, 195, 255, 0.22);
-  border-radius: var(--radius-md);
-  /* 半透明深空玻璃底：压住卡片背后的亮星，不干扰文字阅读 */
-  background-color: rgba(6, 12, 26, 0.54);
-  -webkit-backdrop-filter: blur(10px);
-  backdrop-filter: blur(10px);
-  /* 顶部 1px 内部微光边 */
-  box-shadow: inset 0 1px 0 rgba(190, 225, 255, 0.1);
+  padding: 16px 20px;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: var(--radius-lg);
+  /* 黑曜石柔雾底：压住卡片背后的亮星，同时保持通透 */
+  background-color: rgba(6, 12, 26, 0.5);
+  background-image: linear-gradient(180deg, rgba(14, 22, 40, 0.56), rgba(7, 12, 24, 0.64));
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
   overflow: hidden;
   transform: perspective(900px) rotateX(var(--tilt-x)) rotateY(var(--tilt-y))
     translateX(var(--entry-tx));
@@ -280,6 +280,22 @@ onBeforeUnmount(() => {
     box-shadow var(--dur-normal) var(--ease-out);
   /* 入场用 translate / opacity，不覆盖上面的 transform（倾斜与悬停位移照常生效） */
   animation: home-rise 0.4s var(--ease-out) backwards;
+}
+
+/* 顶部左右渐隐的一线玻璃柔光：悬停时向两侧展开并亮成青色微光 */
+.entry::before {
+  content: "";
+  position: absolute;
+  left: 26%;
+  right: 26%;
+  top: 0;
+  height: 1px;
+  background: var(--hairline-top);
+  pointer-events: none;
+  transition:
+    left var(--dur-normal) var(--ease-out),
+    right var(--dur-normal) var(--ease-out),
+    background var(--dur-normal) var(--ease-out);
 }
 
 .entry:nth-child(1) {
@@ -330,12 +346,18 @@ onBeforeUnmount(() => {
 .entry:hover,
 .entry:focus-visible {
   --entry-tx: 6px;
-  border-color: var(--color-cyan-line);
-  background-color: rgba(16, 34, 58, 0.62);
+  border-color: rgba(255, 255, 255, 0.13);
+  background-color: rgba(18, 33, 56, 0.55);
   box-shadow:
-    inset 0 1px 0 rgba(190, 225, 255, 0.18),
-    0 14px 40px rgba(0, 0, 0, 0.6),
-    0 0 0 1px rgba(95, 227, 255, 0.12);
+    0 18px 44px rgba(0, 0, 0, 0.55),
+    0 0 0 1px rgba(95, 227, 255, 0.1);
+}
+
+.entry:hover::before,
+.entry:focus-visible::before {
+  left: 8%;
+  right: 8%;
+  background: linear-gradient(90deg, transparent, rgba(95, 227, 255, 0.62), transparent);
 }
 
 .entry__head {
@@ -389,18 +411,16 @@ onBeforeUnmount(() => {
   color: var(--color-text-soft);
 }
 
-/* “你将亲手验证”前缀：小标签样式，与后面的具体描述拉开主次 */
+/* “你将亲手验证”前缀：不用小框，只做浅青色微高亮 + 一根极细分隔线 */
 .entry__verify-tag {
   display: inline-block;
-  margin-right: 8px;
-  padding: 0 7px;
-  border: 1px solid rgba(95, 227, 255, 0.3);
-  border-radius: var(--radius-pill);
-  background: rgba(95, 227, 255, 0.08);
-  color: #a9ecff;
+  margin-right: 9px;
+  padding-right: 9px;
+  border-right: 1px solid rgba(255, 255, 255, 0.12);
+  color: #8fe7ff;
   font-size: 11px;
   line-height: 18px;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.1em;
   vertical-align: 1px;
   white-space: nowrap;
 }
@@ -411,13 +431,17 @@ onBeforeUnmount(() => {
   color: rgba(142, 164, 200, 0.7);
 }
 
-/* 减少动效：跳过入场动画，直接完整展示 */
+/* 减少动效：跳过入场动画与顶部柔光线的展开过渡，直接完整展示 */
 @media (prefers-reduced-motion: reduce) {
   .home__title,
   .home__subtitle,
   .home__lead,
   .entry {
     animation: none;
+  }
+
+  .entry::before {
+    transition: none;
   }
 }
 

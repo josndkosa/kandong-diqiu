@@ -1,10 +1,42 @@
 {
-  "_note": "城市基础数据。经纬度为教学用近似值（取城市中心，保留 1 位小数），用于昼夜长短与地方时演示，不作为精确定位使用。新增城市请补齐 id / name / lat / lon 四个字段。",
+  "_note": "城市基础数据。经纬度为教学用近似值（取城市中心，保留 1 位小数），用于昼夜长短与地方时演示，不作为精确定位使用。新增城市请补齐 id / name / lat / lon 四个字段。group 区分 core（地球常驻标记 + 五城基准表）与 china（实验室 1 快捷观察，不常驻标记），highlight 是一句课堂生活化看点。",
   "items": [
-    { "id": "beijing", "name": "北京", "lat": 39.9, "lon": 116.4 },
-    { "id": "guangzhou", "name": "广州", "lat": 23.1, "lon": 113.3 },
-    { "id": "singapore", "name": "新加坡", "lat": 1.3, "lon": 103.8 },
-    { "id": "sydney", "name": "悉尼", "lat": -33.9, "lon": 151.2 },
-    { "id": "reykjavik", "name": "雷克雅未克", "lat": 64.1, "lon": -21.9 }
+    { "id": "beijing", "name": "北京", "lat": 39.9, "lon": 116.4, "group": "core" },
+    { "id": "guangzhou", "name": "广州", "lat": 23.1, "lon": 113.3, "group": "core" },
+    { "id": "singapore", "name": "新加坡", "lat": 1.3, "lon": 103.8, "group": "core" },
+    { "id": "sydney", "name": "悉尼", "lat": -33.9, "lon": 151.2, "group": "core" },
+    { "id": "reykjavik", "name": "雷克雅未克", "lat": 64.1, "lon": -21.9, "group": "core" },
+    {
+      "id": "chengdu",
+      "name": "成都",
+      "lat": 30.7,
+      "lon": 104.1,
+      "group": "china",
+      "highlight": "西南盆地，北京时间 12:00 时地方时约 10:56，午饭常在 12 点半以后。"
+    },
+    {
+      "id": "urumqi",
+      "name": "乌鲁木齐",
+      "lat": 43.8,
+      "lon": 87.6,
+      "group": "china",
+      "highlight": "经度偏西，北京时间 12:00 时地方时仅约 09:50，作息时间差最直观。"
+    },
+    {
+      "id": "harbin",
+      "name": "哈尔滨",
+      "lat": 45.8,
+      "lon": 126.5,
+      "group": "china",
+      "highlight": "我国高纬省会，夏至昼长超 15.5 小时、冬至不足 8.5 小时。"
+    },
+    {
+      "id": "haikou",
+      "name": "海口",
+      "lat": 20.0,
+      "lon": 110.3,
+      "group": "china",
+      "highlight": "位于北回归线以南，一年有两次太阳直射现象。"
+    }
   ]
 }

@@ -9,12 +9,14 @@ export interface CityClickPayload {
   city: City
   /** 该城市在当天日期下的昼长（小时） */
   dayLengthHours: number
-  /** 模型时刻（北京时间 12:00）该城市是否白昼 */
+  /** 模型时刻（默认北京时间 12:00，可由 subsolarLon 改变）该城市是否白昼 */
   isDaytime: boolean
   /** 该城市的地方时（小时，0..24） */
   localTimeHours: number
   /** 当天太阳直射点纬度（度） */
   declination: number
+  /** 当天该城市的正午太阳高度角（度，极夜为 0） */
+  noonAltitude: number
 }
 
 /** 点击洋流时抛出 */

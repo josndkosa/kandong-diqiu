@@ -7,10 +7,25 @@
  */
 import citiesRaw from './cities.json'
 import currentsRaw from './currents.json'
-import type { City, CurrentKind, OceanCurrent } from './types'
+import type { City, CityGroup, CurrentKind, OceanCurrent } from './types'
+
+function toCityGroup(value: string | undefined): CityGroup | undefined {
+  if (value === undefined || value === 'core' || value === 'china') return value
+  throw new Error(`cities.json 中存在非法城市分组：${value}（只允许 core / china）`)
+}
+
+function toCity(raw: (typeof citiesRaw.items)[number]): City {
+  return { ...raw, group: toCityGroup(raw.group) }
+}
 
 /** 城市列表（顺序即地球标签的显示顺序） */
-export const cities: City[] = citiesRaw.items
+export const cities: City[] = citiesRaw.items.map(toCity)
+
+/** 五城基准（原 5 城，顺序不变）：地球默认常驻标记与五城基准表使用 */
+export const coreCities: City[] = cities.filter((city) => city.group !== 'china')
+
+/** 国内生活化代表城市：实验室 1 快捷切换观测用，不在地球上常驻堆叠标签 */
+export const chinaCities: City[] = cities.filter((city) => city.group === 'china')
 
 function toCurrentKind(value: string): CurrentKind {
   if (value === 'warm' || value === 'cold') return value

@@ -5,6 +5,9 @@
  * JSON 字段名字写错、类型写错（例如把 lat 写成字符串）都会在编译期报错。
  */
 
+/** 城市分组：core = 五城基准（地球常驻标记），china = 国内生活化代表城市 */
+export type CityGroup = 'core' | 'china'
+
 /** 城市 */
 export interface City {
   /** 稳定 id，用于选中态与进度记录 */
@@ -15,6 +18,10 @@ export interface City {
   lat: number
   /** 经度（度，东正西负） */
   lon: number
+  /** 分组；缺省时按 core 处理 */
+  group?: CityGroup
+  /** 一句课堂生活化看点 */
+  highlight?: string
 }
 
 /** 洋流性质：暖流 / 寒流 */

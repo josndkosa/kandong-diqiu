@@ -11,12 +11,14 @@
 import * as THREE from 'three'
 import {
   AXIAL_TILT_DEG,
+  OBLIQUITY_DEG,
   SUBSOLAR_LON_DEG,
   latLonToVector,
   solarDeclination,
   dayOfYear,
+  noonSolarAltitude,
 } from '@/composables/useSolar'
-import { cities, findCurrent } from '@/data'
+import { coreCities, chinaCities, findCurrent } from '@/data'
 import type { City } from '@/data/types'
 
 const DEG = Math.PI / 180
@@ -206,6 +208,27 @@ void main() {
   float a = c.a < 0.999 ? c.a : dot(c.rgb, vec3(0.3333));  // 兼容带透明通道 / 灰度两种云图
   float lit = smoothstep(-0.12, 0.30, dot(normalize(vN), uSun));
   gl_FragColor = vec4(vec3(0.05 + 0.95 * lit), a * 0.9 * (0.30 + 0.70 * lit));
+  #include <colorspace_fragment>
+}`
+
+/* 观测纬线圈：昼弧金色、夜弧暗蓝，昼夜占比直接画在球面上 */
+const RING_VERT = /* glsl */ `
+varying vec3 vN;
+void main() {
+  vN = normalize(position);
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`
+
+const RING_FRAG = /* glsl */ `
+uniform vec3 uSun;
+uniform vec3 uDayColor;
+uniform vec3 uNightColor;
+varying vec3 vN;
+void main() {
+  float d = dot(normalize(vN), uSun);
+  float dayAmt = smoothstep(-0.015, 0.015, d);
+  vec3 col = mix(uNightColor, uDayColor, dayAmt);
+  gl_FragColor = vec4(col, mix(0.55, 0.98, dayAmt));
   #include <colorspace_fragment>
 }`
 
@@ -436,7 +459,7 @@ function buildParallelRibbon(lat: number, color: number, dashed: boolean, halfWi
   )
 }
 
-function buildGraticule(earthGroup: THREE.Group, visible: boolean): THREE.Group {
+function buildGraticule(parent: THREE.Group, visible: boolean): THREE.Group {
   const group = new THREE.Group()
   const R = 1.003
   const pts: THREE.Vector3[] = []
@@ -462,8 +485,53 @@ function buildGraticule(earthGroup: THREE.Group, visible: boolean): THREE.Group 
   group.add(buildParallelRibbon(66.5, 0xa9dcff, true, 0.2))
   group.add(buildParallelRibbon(-66.5, 0xa9dcff, true, 0.2))
   group.visible = visible
-  earthGroup.add(group)
+  parent.add(group)
   return group
+}
+
+/* ================= 观测纬线圈 ================= */
+
+/** 观测纬线圈半径：略高于云层（1.011），保证不被云遮住 */
+const OBSERVER_RING_RADIUS = 1.014
+
+/**
+ * 沿观测纬度画一条细带，昼弧金色、夜弧暗蓝（由着色器按太阳方向逐片元着色），
+ * 昼弧与夜弧的占比在球面上一眼可见。几何体随 observerLat 变化重建并释放旧的。
+ */
+function buildObserverRing(lat: number, sunDir: THREE.Vector3): THREE.Mesh {
+  const half = 0.45
+  const low = Math.max(-90, lat - half)
+  const high = Math.min(90, lat + half)
+  const pos: number[] = []
+  const idx: number[] = []
+  let n = 0
+  for (let lon = -180; lon < 180; lon += 1) {
+    const a = llVec(low, lon, OBSERVER_RING_RADIUS)
+    const b = llVec(high, lon, OBSERVER_RING_RADIUS)
+    const c = llVec(low, lon + 1, OBSERVER_RING_RADIUS)
+    const d = llVec(high, lon + 1, OBSERVER_RING_RADIUS)
+    pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z, d.x, d.y, d.z)
+    idx.push(n, n + 1, n + 2, n + 2, n + 1, n + 3)
+    n += 4
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setIndex(idx)
+  return new THREE.Mesh(
+    geo,
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uSun: { value: sunDir },
+        uDayColor: { value: new THREE.Color(0xffcf5a) },
+        uNightColor: { value: new THREE.Color(0x2c66b4) },
+      },
+      vertexShader: RING_VERT,
+      fragmentShader: RING_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  )
 }
 
 /* ================= 洋流层 ================= */
@@ -473,7 +541,7 @@ const _curB = new THREE.Vector3()
 const _curN = new THREE.Vector3()
 const _curT = new THREE.Vector3()
 
-function buildCurrentLayer(path: number[][], earthGroup: THREE.Group, visible: boolean): CurrentLayer {
+function buildCurrentLayer(path: number[][], parent: THREE.Group, visible: boolean): CurrentLayer {
   const group = new THREE.Group()
   const points = path.map(([lon, lat]) => llVec(lat, lon, 1.008))
   const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5)
@@ -534,7 +602,7 @@ function buildCurrentLayer(path: number[][], earthGroup: THREE.Group, visible: b
   group.add(particlePoints)
 
   group.visible = visible
-  earthGroup.add(group)
+  parent.add(group)
 
   return {
     group,
@@ -587,7 +655,7 @@ function updateCurrentLayer(layer: CurrentLayer, time: number): void {
 
 /* ================= 信风层 ================= */
 
-function buildWindsLayer(earthGroup: THREE.Group, visible: boolean): WindsLayer {
+function buildWindsLayer(parent: THREE.Group, visible: boolean): WindsLayer {
   // 北半球东北信风（自东北向西南）、南半球东南信风（自东南向西北），向赤道汇聚并向西
   const N = 1300
   const K = 24
@@ -633,7 +701,7 @@ function buildWindsLayer(earthGroup: THREE.Group, visible: boolean): WindsLayer 
   points.scale.setScalar(1.018)
   points.frustumCulled = false
   points.visible = visible
-  earthGroup.add(points)
+  parent.add(points)
 
   return { points, geo, n: N, k: K, ds: DS, lat0, dlat, lon0, dlon, phase, speed, bright }
 }
@@ -743,6 +811,26 @@ const props = withDefaults(
      * 地球放大并偏右（窄屏居中在上半部），慢速自转，可拖动。
      */
     hero?: boolean
+    /**
+     * 当前模型时刻的太阳直射经线（度）。默认 120°E = 北京时间 12:00。
+     * 非 hero 模式下，地球绕倾斜地轴自西向东转过 (120 - subsolarLon)°，
+     * 太阳光照与晨昏线在空间中静止，大洲与城市真实穿行晨昏线。
+     */
+    subsolarLon?: number
+    /** 黄赤交角（度），默认 23.44；画面地轴倾角同步（接近默认值时按教材显示 23.5°） */
+    obliquity?: number
+    /** 观测纬度（-90..90）：在该纬度画一条昼弧金色、夜弧暗蓝的观测纬线圈；null 不画 */
+    observerLat?: number | null
+    /** 外部受控高亮城市 id：五城高亮常驻标记，国内城市显示临时聚焦观测点 */
+    selectedCityId?: string | null
+    /** 是否显示太阳直射点标记（默认显示） */
+    showSubsolarMarker?: boolean
+    /** 画面水平偏移（CSS 像素）：让地球圆心右移，给左侧面板让出画幅。默认 0 = 不偏移 */
+    viewOffsetX?: number
+    /** 画面垂直偏移（CSS 像素）：正值让地球圆心上移，给底部控制条让出画幅。默认 0 = 不偏移 */
+    viewOffsetY?: number
+    /** 底部被悬浮控件占用的像素高度：计算默认缩放距离时扣除，保证球体与地轴不压进控件。默认 0 */
+    fitPaddingBottom?: number
   }>(),
   {
     showClouds: true,
@@ -750,12 +838,24 @@ const props = withDefaults(
     showWinds: false,
     showCurrent: false,
     hero: false,
+    subsolarLon: SUBSOLAR_LON_DEG,
+    obliquity: OBLIQUITY_DEG,
+    observerLat: null,
+    selectedCityId: null,
+    showSubsolarMarker: true,
+    viewOffsetX: 0,
+    viewOffsetY: 0,
+    fitPaddingBottom: 0,
   },
 )
 
 const emit = defineEmits<{
   'city-click': [payload: CityClickPayload]
   'current-click': [payload: CurrentClickPayload]
+  /** 用户开始拖动地球（真正发生位移时触发），实验室可据此暂停自转播放 */
+  'drag-start': []
+  /** 点击空白处取消选中 */
+  'select-clear': []
 }>()
 
 /* ================= DOM 引用与状态 ================= */
@@ -774,7 +874,7 @@ const warnings = ref<string[]>([])
 const hasDragged = ref(false)
 
 /* 选中态只影响本组件内的视觉高亮，信息展示交给父组件 */
-const selectedCityId = ref<string | null>(null)
+const localSelectedCityId = ref<string | null>(null)
 const selectedCurrentId = ref<string | null>(null)
 
 interface CityMarker {
@@ -804,7 +904,10 @@ interface GlobeRuntime {
   camera: THREE.PerspectiveCamera
   raycaster: THREE.Raycaster
   ndc: THREE.Vector2
-  earthGroup: THREE.Group
+  /** 只负责绕 Z 轴倾斜（地轴倾角），星空与铅垂参考线不挂在它下面 */
+  tiltGroup: THREE.Group
+  /** 地球本体及其上的全部图层：绕倾斜后的地轴自转 */
+  spinGroup: THREE.Group
   earth: THREE.Mesh
   earthMat: THREE.ShaderMaterial
   sunDir: THREE.Vector3
@@ -813,10 +916,28 @@ interface GlobeRuntime {
   graticule: THREE.Group | null
   current: CurrentLayer | null
   winds: WindsLayer | null
+  /** 观测纬线圈（observerLat 为 null 时不存在） */
+  observerRing: THREE.Mesh | null
+  /** 倾角弧（随黄赤交角重建） */
+  tiltArc: THREE.Line | null
+  /** 当前画面地轴倾角（度） */
+  tiltDeg: number
   markers: CityMarker[]
   tags: LabelTag[]
+  /** 地轴顶标签与倾角数字标签（倾角变化时更新位置 / 文字） */
+  axisTopTag: LabelTag | null
+  tiltTag: LabelTag | null
   sunMarkerEl: HTMLDivElement
   sunMarkerPos: THREE.Vector3
+  /** 太阳直射点标签当前摆放方式（0 下方 / 1 上方 / 2 右下方），用于防重叠 */
+  sunPlacement: number
+  sunLabelW: number
+  sunLabelH: number
+  /** 国内城市临时聚焦观测点 */
+  focusEl: HTMLDivElement | null
+  focusPos: THREE.Vector3
+  focusVisible: boolean
+  focusLabelW: number
   invWorld: THREE.Matrix4
   viewW: number
   viewH: number
@@ -862,9 +983,27 @@ const smooth = (a: number, b: number, x: number): number => {
   return t * t * (3 - 2 * t)
 }
 
-/** 当前太阳直射点纬度（度） */
+/** 当前太阳直射点纬度（度），随日期与黄赤交角假设变化 */
 function currentDeclination(): number {
-  return solarDeclination(dayOfYear(props.date))
+  return solarDeclination(dayOfYear(props.date), props.obliquity)
+}
+
+/**
+ * 画面上的地轴倾角（度）：接近真实黄赤交角时按教材取 23.5°，
+ * 假设实验（0° / 45°）时与传入的黄赤交角一致。
+ */
+function displayTiltDeg(obliquity: number): number {
+  return Math.abs(obliquity - OBLIQUITY_DEG) < 0.2 ? AXIAL_TILT_DEG : obliquity
+}
+
+/** 倾角数字标签文字：整数不带小数，其余保留 1 位 */
+function formatTilt(deg: number): string {
+  return Number.isInteger(deg) ? String(deg) : deg.toFixed(1)
+}
+
+/** 当前模型时刻的太阳直射经线（度）；hero 模式固定 120°E，保持原有手感 */
+function currentSubsolarLon(): number {
+  return props.hero ? SUBSOLAR_LON_DEG : props.subsolarLon
 }
 
 /* ================= 相机 ================= */
@@ -886,11 +1025,26 @@ function heroFrame(runtime: GlobeRuntime): { cx: number; cy: number; radius: num
  * 让半径 1.18（含大气层）的球体在视口里留边显示。
  * S0 里这一步还要避让左右两块面板，组件化后只要留边即可。
  * hero 模式改为让地球轮廓半径恰好等于 heroFrame 给出的像素半径。
+ *
+ * 非 hero 模式分两种：
+ * - fitPaddingBottom > 0（实验室 1）：改用与 hero 相同的精确球体切线公式，
+ *   净空 = “左侧面板之右、底部控制条之上”的可视区域，
+ *   地球本体半径精准等于净空短边的 44%（直径占净空 88%），不再叠加 1.18 与 0.84 的双重留白；
+ * - fitPaddingBottom === 0（实验室 3 等）：保持 S1 原公式，结果与原来完全一致。
  */
 function computeFit(runtime: GlobeRuntime): number {
   const vHalf = (runtime.camera.fov * DEG) / 2
   if (runtime.hero) {
     const tanAlpha = (2 * heroFrame(runtime).radius * Math.tan(vHalf)) / runtime.viewH
+    return Math.sqrt(1 + 1 / (tanAlpha * tanAlpha))
+  }
+  if (props.fitPaddingBottom > 0) {
+    const height = Math.max(1, runtime.viewH)
+    const width = Math.max(1, runtime.viewW)
+    const usableH = Math.max(240, height - props.fitPaddingBottom)
+    const usableW = Math.max(260, width - props.viewOffsetX * 2)
+    const targetRadiusPx = Math.min(usableW, usableH) * 0.44
+    const tanAlpha = (2 * targetRadiusPx * Math.tan(vHalf)) / height
     return Math.sqrt(1 + 1 / (tanAlpha * tanAlpha))
   }
   const sphereRadius = 1.18
@@ -917,6 +1071,10 @@ function resize(): void {
     runtime.host.style.setProperty('--hero-cx', `${frame.cx}px`)
     runtime.host.style.setProperty('--hero-cy', `${frame.cy}px`)
     runtime.host.style.setProperty('--hero-r', `${frame.radius}px`)
+  } else if (props.viewOffsetX || props.viewOffsetY) {
+    // 实验室 1：把主点右移 / 上移，让地球圆心落在面板与控制条围出的净空正中
+    // （setViewOffset 的 y 为正时，主点与球心在屏幕上移）
+    runtime.camera.setViewOffset(width, height, -props.viewOffsetX, props.viewOffsetY, width, height)
   } else {
     runtime.camera.clearViewOffset()
   }
@@ -957,6 +1115,20 @@ function resetView(): void {
   view.tTheta += Math.atan2(Math.sin(delta), Math.cos(delta))
   view.tPhi = view.homePhi
   view.tZoom = 1
+}
+
+/**
+ * 平滑把相机转到指定经纬度（地球当前姿态下该点正对相机）。
+ * 供实验室在点击城市 / 复位视角时调用。
+ */
+function focusLatLon(lat: number, lon: number): void {
+  const runtime = rt
+  if (!runtime) return
+  const world = llVec(lat, lon, 1).applyMatrix4(runtime.spinGroup.matrixWorld)
+  const targetTheta = Math.atan2(world.x, world.z)
+  const delta = targetTheta - view.tTheta
+  view.tTheta += Math.atan2(Math.sin(delta), Math.cos(delta))
+  view.tPhi = clamp(Math.acos(clamp(world.y, -1, 1)), 0.06, Math.PI - 0.06)
 }
 
 /* ================= 星空闪烁开关 ================= */
@@ -1079,19 +1251,125 @@ function updateParallax(runtime: GlobeRuntime, dt: number, now: number): void {
   const earthWorldPerPx = runtime.camera.position.length() / focal
   const ex = parallax.x * HERO_EARTH_PARALLAX_PX * earthWorldPerPx
   const ey = parallax.y * HERO_EARTH_PARALLAX_PX * earthWorldPerPx
-  runtime.earthGroup.position.copy(_camRight).multiplyScalar(-ex).addScaledVector(_camUp, ey)
+  runtime.tiltGroup.position.copy(_camRight).multiplyScalar(-ex).addScaledVector(_camUp, ey)
 }
 
 /* ================= 太阳与图层 ================= */
 
+/**
+ * 同步太阳方向与地球自转角。
+ *
+ * 非 hero 模式：着色器的 uSun 用 latLonToVector(δ, subsolarLon)（地球本体坐标），
+ * 同时 spinGroup 绕倾斜地轴转过 (120 - subsolarLon)°。两者合起来的效果是
+ * 太阳光照与晨昏线在空间中静止，大洲与城市真实穿行晨线 → 正午 → 昏线 → 黑夜。
+ */
 function syncSun(): void {
   const runtime = rt
   if (!runtime) return
   const dec = currentDeclination()
   runtime.declination = dec
-  const dir = latLonToVector(dec, SUBSOLAR_LON_DEG, 1)
+  const lon = currentSubsolarLon()
+  const dir = latLonToVector(dec, lon, 1)
   runtime.sunDir.set(dir.x, dir.y, dir.z)
   runtime.sunMarkerPos.copy(runtime.sunDir)
+  if (!runtime.hero) runtime.spinGroup.rotation.y = (SUBSOLAR_LON_DEG - lon) * DEG
+  refreshMatrices()
+}
+
+/** 刷新地球本体的世界矩阵与逆矩阵（标签投影、纬度拾取都依赖它） */
+function refreshMatrices(): void {
+  const runtime = rt
+  if (!runtime) return
+  runtime.spinGroup.updateMatrixWorld(true)
+  runtime.invWorld.copy(runtime.spinGroup.matrixWorld).invert()
+}
+
+/**
+ * 动态地轴倾角：更新 tiltGroup 的 Z 轴倾斜、倾角弧几何体（旧的及时 dispose）、
+ * 地轴顶标签位置与倾角数字标签（如 0° / 23.5° / 45°）。
+ */
+function applyTilt(): void {
+  const runtime = rt
+  if (!runtime) return
+  const tilt = displayTiltDeg(props.obliquity)
+  runtime.tiltDeg = tilt
+  runtime.tiltGroup.rotation.z = -tilt * DEG
+  runtime.tiltGroup.updateMatrixWorld(true)
+
+  if (runtime.tiltArc) {
+    const points: THREE.Vector3[] = []
+    const step = Math.max(0.5, tilt / 60)
+    for (let angle = 0; angle < tilt; angle += step) {
+      points.push(new THREE.Vector3(Math.sin(angle * DEG) * 1.2, Math.cos(angle * DEG) * 1.2, 0))
+    }
+    if (tilt > 0) {
+      points.push(new THREE.Vector3(Math.sin(tilt * DEG) * 1.2, Math.cos(tilt * DEG) * 1.2, 0))
+    }
+    runtime.tiltArc.geometry.dispose()
+    runtime.tiltArc.geometry = new THREE.BufferGeometry().setFromPoints(points)
+    runtime.tiltArc.visible = tilt > 0
+  }
+
+  if (runtime.axisTopTag) {
+    runtime.axisTopTag.pos.set(0, 1.2, 0).applyQuaternion(runtime.tiltGroup.quaternion)
+  }
+  if (runtime.tiltTag) {
+    // 倾角很小时数字标签挪到地轴线右侧，避免和“地轴”标签叠在一起
+    if (tilt >= 5) {
+      const mid = (tilt / 2) * DEG
+      runtime.tiltTag.pos.set(Math.sin(mid) * 1.09, Math.cos(mid) * 1.09, 0)
+    } else {
+      runtime.tiltTag.pos.set(0.24, 1.0, 0)
+    }
+    const text = runtime.tiltTag.el.firstElementChild
+    if (text) text.textContent = `${formatTilt(tilt)}°`
+  }
+
+  // 倾角变了，初始机位对应的“正对东亚”也要重新换算
+  const home = llVec(30, 118, 1).applyQuaternion(runtime.tiltGroup.quaternion)
+  view.homeTheta = Math.atan2(home.x, home.z)
+  view.homePhi = Math.acos(clamp(home.y, -1, 1))
+
+  refreshMatrices()
+}
+
+/** 观测纬线圈：随 observerLat 变化重建，旧几何体与材质及时释放 */
+function applyObserverLat(): void {
+  const runtime = rt
+  if (!runtime) return
+  if (runtime.observerRing) {
+    runtime.spinGroup.remove(runtime.observerRing)
+    runtime.observerRing.geometry.dispose()
+    ;(runtime.observerRing.material as THREE.Material).dispose()
+    runtime.observerRing = null
+  }
+  const lat = props.observerLat
+  if (lat === null || lat === undefined || Number.isNaN(lat)) return
+  runtime.observerRing = buildObserverRing(clamp(lat, -90, 90), runtime.sunDir)
+  runtime.spinGroup.add(runtime.observerRing)
+}
+
+/**
+ * 同步选中态：五城高亮常驻标记；国内城市在球面上显示临时聚焦观测点。
+ * 外部受控（props.selectedCityId）优先于组件内部的点击选中。
+ */
+function applySelection(): void {
+  const runtime = rt
+  if (!runtime) return
+  const activeId = props.selectedCityId ?? localSelectedCityId.value
+  for (const marker of runtime.markers) {
+    marker.el.classList.toggle('is-selected', marker.city.id === activeId)
+  }
+  const focusCity = activeId ? chinaCities.find((city) => city.id === activeId) : undefined
+  if (runtime.focusEl) {
+    runtime.focusVisible = !!focusCity
+    if (focusCity) {
+      runtime.focusPos.copy(llVec(focusCity.lat, focusCity.lon, 1))
+      const text = runtime.focusEl.lastElementChild
+      if (text) text.textContent = focusCity.name
+      runtime.focusLabelW = (text as HTMLElement | null)?.offsetWidth ?? 0
+    }
+  }
 }
 
 function applyLayers(): void {
@@ -1116,7 +1394,7 @@ function createMarkerEl(name: string, className: string): HTMLDivElement {
 }
 
 function buildLabels(runtime: GlobeRuntime): void {
-  runtime.markers = cities.map((city) => {
+  runtime.markers = coreCities.map((city) => {
     const el = createMarkerEl(city.name, 'mk')
     runtime.labelsHost.appendChild(el)
     return {
@@ -1134,20 +1412,29 @@ function buildLabels(runtime: GlobeRuntime): void {
   runtime.labelsHost.appendChild(sunEl)
   runtime.sunMarkerEl = sunEl
 
+  // 国内城市的临时聚焦观测点（默认隐藏，选中时才显示）
+  const focusEl = createMarkerEl('', 'mk focus')
+  focusEl.style.display = 'none'
+  ;(focusEl as HTMLElement & { _on?: boolean })._on = false
+  runtime.labelsHost.appendChild(focusEl)
+  runtime.focusEl = focusEl
+
   const addTag = (
     cls: string,
     text: string,
     pos: THREE.Vector3,
     kind: LabelTag['kind'],
     world = false,
-  ): void => {
+  ): LabelTag => {
     const el = document.createElement('div')
     el.className = `tag ${cls}`
     const span = document.createElement('span')
     span.textContent = text
     el.appendChild(span)
     runtime.labelsHost.appendChild(el)
-    runtime.tags.push({ el, pos, kind, world })
+    const tag: LabelTag = { el, pos, kind, world }
+    runtime.tags.push(tag)
+    return tag
   }
 
   const kuroshio = findCurrent('kuroshio')
@@ -1157,18 +1444,18 @@ function buildLabels(runtime: GlobeRuntime): void {
   for (const lat of [0, 23.5, -23.5, 66.5, -66.5]) {
     const parallel = PARALLELS.find((item) => item.lat === lat)
     if (!parallel) continue
-    for (const lon of [135, 255, 15]) {
+    for (const lon of [148, 265, 25]) {
       addTag(`lat ${parallel.cls}`, parallel.name.split(' · ')[0], llVec(lat, lon, 1), 'graticule')
     }
   }
 
-  // 地轴与倾角（世界坐标，不随地球倾斜）
-  const axisTop = new THREE.Vector3(0, 1.2, 0).applyQuaternion(runtime.earthGroup.quaternion)
-  addTag('axis', '地轴', axisTop, 'axis', true)
-  const mid = (AXIAL_TILT_DEG / 2) * DEG
-  addTag(
+  // 地轴与倾角（世界坐标，不随地球自转）
+  const axisTop = new THREE.Vector3(0, 1.2, 0).applyQuaternion(runtime.tiltGroup.quaternion)
+  runtime.axisTopTag = addTag('axis', '地轴', axisTop, 'axis', true)
+  const mid = (runtime.tiltDeg / 2) * DEG
+  runtime.tiltTag = addTag(
     'axis',
-    `${AXIAL_TILT_DEG}°`,
+    `${formatTilt(runtime.tiltDeg)}°`,
     new THREE.Vector3(Math.sin(mid) * 1.09, Math.cos(mid) * 1.09, 0),
     'axis',
     true,
@@ -1177,6 +1464,9 @@ function buildLabels(runtime: GlobeRuntime): void {
   for (const marker of runtime.markers) {
     marker.labelW = (marker.el.lastElementChild as HTMLElement | null)?.offsetWidth ?? 0
   }
+  const sunText = runtime.sunMarkerEl.lastElementChild as HTMLElement | null
+  runtime.sunLabelW = sunText?.offsetWidth ?? 0
+  runtime.sunLabelH = sunText?.offsetHeight ?? 0
 }
 
 const projected = { x: 0, y: 0, facing: 0 }
@@ -1186,7 +1476,7 @@ function project(local: THREE.Vector3, world: boolean): typeof projected {
   if (!runtime) return projected
   const temp = _projectTemp
   if (world) temp.copy(local)
-  else temp.copy(local).applyMatrix4(runtime.earthGroup.matrixWorld)
+  else temp.copy(local).applyMatrix4(runtime.spinGroup.matrixWorld)
   const cam = runtime.camera.position
   const dx = cam.x - temp.x
   const dy = cam.y - temp.y
@@ -1219,20 +1509,115 @@ function placeLabel(el: HTMLElement, x: number, y: number, opacity: number): voi
   el.style.opacity = opacity.toFixed(2)
 }
 
+/* ---------- 直射点标签与城市标签的 2D 屏幕避让 ---------- */
+
+/** 屏幕矩形（左、上、右、下） */
+interface ScreenRect {
+  l: number
+  t: number
+  r: number
+  b: number
+}
+
+/** 直射点标签的三种摆法：0 下方（默认）/ 1 上方 / 2 右下方，与 CSS 里的 is-up、is-right 对应 */
+const SUN_PLACEMENT_CLASSES = ['', 'is-up', 'is-right'] as const
+
+/** 直射点标签在给定摆法下占据的屏幕矩形（与 .mk.sun span 的 CSS 位置一致） */
+function sunLabelRect(placement: number, x: number, y: number, w: number, h: number): ScreenRect {
+  if (placement === 1) return { l: x - w / 2, t: y - 16 - h, r: x + w / 2, b: y - 16 }
+  if (placement === 2) return { l: x + 16, t: y + 8, r: x + 16 + w, b: y + 8 + h }
+  return { l: x - w / 2, t: y + 13, r: x + w / 2, b: y + 13 + h }
+}
+
+function overlapArea(a: ScreenRect, b: ScreenRect): number {
+  const w = Math.min(a.r, b.r) - Math.max(a.l, b.l)
+  const h = Math.min(a.b, b.b) - Math.max(a.t, b.t)
+  return w > 0 && h > 0 ? w * h : 0
+}
+
+/**
+ * 选一种不与可见城市标记 / 标签重叠的摆法：
+ * 先按 下方 → 上方 → 右下方 的顺序找第一个零重叠的；都不为零时取重叠面积最小的，
+ * 并在差距很小时保持当前摆法，避免标签来回跳动。
+ */
+function pickSunPlacement(
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  rects: ScreenRect[],
+  current: number,
+): number {
+  const scores = SUN_PLACEMENT_CLASSES.map((_, index) => {
+    const rect = sunLabelRect(index, x, y, w, h)
+    let total = 0
+    for (const other of rects) total += overlapArea(rect, other)
+    return total
+  })
+  const free = scores.indexOf(0)
+  if (free >= 0) return free
+  let best = 0
+  for (let i = 1; i < scores.length; i++) {
+    if (scores[i] < scores[best]) best = i
+  }
+  if (scores[current] <= scores[best] * 1.15 + 1) return current
+  return best
+}
+
 function updateLabels(): void {
   const runtime = rt
   if (!runtime) return
+
+  const blockers: ScreenRect[] = []
 
   for (const marker of runtime.markers) {
     const p = project(marker.pos, false)
     marker.sx = p.x
     marker.sy = p.y
     marker.vis = p.facing > 0.02
-    placeLabel(marker.el, p.x, p.y, smooth(0.02, 0.16, p.facing))
+    const opacity = smooth(0.02, 0.16, p.facing)
+    placeLabel(marker.el, p.x, p.y, opacity)
+    if (opacity > 0.01) {
+      blockers.push({ l: p.x - 9, t: p.y - 9, r: p.x + 9, b: p.y + 9 })
+      blockers.push({ l: p.x + 10, t: p.y - 12, r: p.x + 15 + marker.labelW, b: p.y + 12 })
+    }
+  }
+
+  if (runtime.focusEl && runtime.focusVisible) {
+    const p = project(runtime.focusPos, false)
+    const opacity = smooth(0.02, 0.16, p.facing)
+    placeLabel(runtime.focusEl, p.x, p.y, opacity)
+    if (opacity > 0.01) {
+      blockers.push({ l: p.x - 12, t: p.y - 12, r: p.x + 12, b: p.y + 12 })
+      blockers.push({ l: p.x + 12, t: p.y - 12, r: p.x + 17 + runtime.focusLabelW, b: p.y + 12 })
+    }
+  } else if (runtime.focusEl) {
+    placeLabel(runtime.focusEl, 0, 0, 0)
   }
 
   const sun = project(runtime.sunMarkerPos, false)
-  placeLabel(runtime.sunMarkerEl, sun.x, sun.y, smooth(0.02, 0.16, sun.facing))
+  const sunOpacity = props.showSubsolarMarker ? smooth(0.02, 0.16, sun.facing) : 0
+  if (sunOpacity > 0.01) {
+    if (runtime.sunLabelW === 0) {
+      const text = runtime.sunMarkerEl.lastElementChild as HTMLElement | null
+      runtime.sunLabelW = text?.offsetWidth ?? 0
+      runtime.sunLabelH = text?.offsetHeight ?? 0
+    }
+    const placement = pickSunPlacement(
+      sun.x,
+      sun.y,
+      runtime.sunLabelW,
+      runtime.sunLabelH,
+      blockers,
+      runtime.sunPlacement,
+    )
+    if (placement !== runtime.sunPlacement) {
+      runtime.sunPlacement = placement
+      runtime.sunMarkerEl.classList.toggle('is-up', placement === 1)
+      runtime.sunMarkerEl.classList.toggle('is-right', placement === 2)
+    }
+  }
+  placeLabel(runtime.sunMarkerEl, sun.x, sun.y, sunOpacity)
 
   const layerVisible: Record<LabelTag['kind'], boolean> = {
     graticule: props.showGraticule,
@@ -1361,6 +1746,7 @@ function applyCurrentHighlight(): void {
 }
 
 function updateHover(x: number, y: number): void {
+  const runtime = rt
   const hit = pickAt(x, y)
   applyHover(hit)
   if (!hit) {
@@ -1368,8 +1754,8 @@ function updateHover(x: number, y: number): void {
     return
   }
   if (hit.kind === 'city') {
-    const city = cities[hit.index]
-    showTip(`${city.name} · 点击查看昼长`, x, y)
+    const city = runtime?.markers[hit.index]?.city
+    if (city) showTip(`${city.name} · 点击查看昼长`, x, y)
   } else if (hit.kind === 'current') {
     showTip('黑潮（日本暖流）· 点击查看', x, y)
   } else {
@@ -1378,13 +1764,11 @@ function updateHover(x: number, y: number): void {
 }
 
 function clearSelection(): void {
-  selectedCityId.value = null
+  localSelectedCityId.value = null
   selectedCurrentId.value = null
-  const runtime = rt
-  if (runtime) {
-    for (const marker of runtime.markers) marker.el.classList.remove('is-selected')
-  }
+  applySelection()
   applyCurrentHighlight()
+  emit('select-clear')
 }
 
 function selectCity(index: number): void {
@@ -1392,18 +1776,20 @@ function selectCity(index: number): void {
   if (!runtime) return
   const marker = runtime.markers[index]
   const city = marker.city
-  selectedCityId.value = city.id
+  localSelectedCityId.value = city.id
   selectedCurrentId.value = null
-  runtime.markers.forEach((item) => item.el.classList.toggle('is-selected', item.city.id === city.id))
+  applySelection()
   applyCurrentHighlight()
 
   const dec = runtime.declination
+  const lon = currentSubsolarLon()
   emit('city-click', {
     city,
     dayLengthHours: dayLengthOf(city.lat, dec),
-    isDaytime: isDaytimeAt(city.lat, city.lon, dec),
-    localTimeHours: localSolarTimeHours(city.lon),
+    isDaytime: isDaytimeAt(city.lat, city.lon, dec, lon),
+    localTimeHours: localSolarTimeHours(city.lon, lon),
     declination: dec,
+    noonAltitude: noonSolarAltitude(city.lat, dec),
   })
 }
 
@@ -1411,11 +1797,8 @@ function selectCurrent(): void {
   const current = findCurrent('kuroshio')
   if (!current) return
   selectedCurrentId.value = current.id
-  selectedCityId.value = null
-  const runtime = rt
-  if (runtime) {
-    for (const marker of runtime.markers) marker.el.classList.remove('is-selected')
-  }
+  localSelectedCityId.value = null
+  applySelection()
   applyCurrentHighlight()
   emit('current-click', { current })
 }
@@ -1456,6 +1839,7 @@ function bindEvents(runtime: GlobeRuntime): void {
       if (!current.moved && Math.hypot(event.clientX - current.sx, event.clientY - current.sy) > 4) {
         current.moved = true
         hasDragged.value = true
+        emit('drag-start')
       }
       if (current.moved) {
         const wpp =
@@ -1539,7 +1923,7 @@ function frame(now: number): void {
     const since = now - heroResumeAt
     if (!drag && since > 0) {
       const ramp = clamp(since / HERO_RAMP_MS, 0, 1)
-      runtime.earthGroup.rotateY((dt * Math.PI * 2 * ramp) / HERO_SPIN_PERIOD_S)
+      runtime.spinGroup.rotateY((dt * Math.PI * 2 * ramp) / HERO_SPIN_PERIOD_S)
     }
   }
   if (runtime.cloudMesh && props.showClouds) runtime.cloudMesh.rotation.y += dt * 0.012
@@ -1662,7 +2046,8 @@ async function boot(): Promise<void> {
     camera,
     raycaster: new THREE.Raycaster(),
     ndc: new THREE.Vector2(),
-    earthGroup: new THREE.Group(),
+    tiltGroup: new THREE.Group(),
+    spinGroup: new THREE.Group(),
     earth: undefined as unknown as THREE.Mesh,
     earthMat: undefined as unknown as THREE.ShaderMaterial,
     sunDir: new THREE.Vector3(),
@@ -1671,10 +2056,22 @@ async function boot(): Promise<void> {
     graticule: null,
     current: null,
     winds: null,
+    observerRing: null,
+    tiltArc: null,
+    tiltDeg: displayTiltDeg(props.obliquity),
     markers: [],
     tags: [],
+    axisTopTag: null,
+    tiltTag: null,
     sunMarkerEl: undefined as unknown as HTMLDivElement,
     sunMarkerPos: new THREE.Vector3(),
+    sunPlacement: 0,
+    sunLabelW: 0,
+    sunLabelH: 0,
+    focusEl: null,
+    focusPos: new THREE.Vector3(),
+    focusVisible: false,
+    focusLabelW: 0,
     invWorld: new THREE.Matrix4(),
     viewW: 0,
     viewH: 0,
@@ -1708,14 +2105,14 @@ async function boot(): Promise<void> {
   }
   setupTwinkle(runtime)
 
-  // 地轴倾斜 23.5°
-  runtime.earthGroup.rotation.z = -AXIAL_TILT_DEG * DEG
-  scene.add(runtime.earthGroup)
-  runtime.earthGroup.updateMatrixWorld(true)
-  runtime.invWorld.copy(runtime.earthGroup.matrixWorld).invert()
+  // 两层层级：tiltGroup 只负责绕 Z 轴倾斜（地轴倾角）→ spinGroup 承载地球本体与全部图层
+  runtime.tiltGroup.rotation.z = -runtime.tiltDeg * DEG
+  runtime.tiltGroup.add(runtime.spinGroup)
+  scene.add(runtime.tiltGroup)
+  refreshMatrices()
 
   // 初始机位：正对东亚（北纬 30°、东经 118°）
-  const home = llVec(30, 118, 1).applyQuaternion(runtime.earthGroup.quaternion)
+  const home = llVec(30, 118, 1).applyQuaternion(runtime.tiltGroup.quaternion)
   view.homeTheta = view.theta = view.tTheta = Math.atan2(home.x, home.z)
   view.homePhi = view.phi = view.tPhi = Math.acos(clamp(home.y, -1, 1))
   updateCamera(1)
@@ -1770,7 +2167,7 @@ async function boot(): Promise<void> {
   })
   runtime.earthMat = earthMat
   runtime.earth = new THREE.Mesh(new THREE.SphereGeometry(1, 128, 64), earthMat)
-  runtime.earthGroup.add(runtime.earth)
+  runtime.spinGroup.add(runtime.earth)
 
   // 大气层辉光
   const ATMO_RADIUS = 1.15
@@ -1787,15 +2184,15 @@ async function boot(): Promise<void> {
     depthWrite: false,
     blending: THREE.AdditiveBlending,
   })
-  runtime.earthGroup.add(new THREE.Mesh(new THREE.SphereGeometry(ATMO_RADIUS, 96, 48), atmoMat))
+  runtime.spinGroup.add(new THREE.Mesh(new THREE.SphereGeometry(ATMO_RADIUS, 96, 48), atmoMat))
 
   if (!props.hero) {
-    // 地轴线 + 铅垂参考线 + 倾角弧
+    // 地轴线（挂在 tiltGroup 上，不随地球自转）+ 铅垂参考线 + 倾角弧
     const axis = new THREE.Mesh(
       new THREE.CylinderGeometry(0.0034, 0.0034, 2.56, 8),
       new THREE.MeshBasicMaterial({ color: 0xbfe9ff, transparent: true, opacity: 0.8 }),
     )
-    runtime.earthGroup.add(axis)
+    runtime.tiltGroup.add(axis)
 
     const refLine = new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 1.0, 0), new THREE.Vector3(0, 1.3, 0)]),
@@ -1811,23 +2208,25 @@ async function boot(): Promise<void> {
     scene.add(refLine)
 
     const arcPoints: THREE.Vector3[] = []
-    for (let angle = 0; angle <= AXIAL_TILT_DEG; angle += 1) {
+    for (let angle = 0; angle <= runtime.tiltDeg; angle += 1) {
       arcPoints.push(new THREE.Vector3(Math.sin(angle * DEG) * 1.2, Math.cos(angle * DEG) * 1.2, 0))
     }
-    scene.add(
-      new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(arcPoints),
-        new THREE.LineBasicMaterial({ color: 0x9fc4ff, transparent: true, opacity: 0.7 }),
-      ),
+    runtime.tiltArc = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints(arcPoints),
+      new THREE.LineBasicMaterial({ color: 0x9fc4ff, transparent: true, opacity: 0.7 }),
     )
+    scene.add(runtime.tiltArc)
 
-    // 经纬网 / 洋流 / 信风
-    runtime.graticule = buildGraticule(runtime.earthGroup, props.showGraticule)
+    // 经纬网 / 洋流 / 信风（都挂在 spinGroup 上，随地球自转）
+    runtime.graticule = buildGraticule(runtime.spinGroup, props.showGraticule)
     const kuroshio = findCurrent('kuroshio')
-    if (kuroshio) runtime.current = buildCurrentLayer(kuroshio.path, runtime.earthGroup, props.showCurrent)
-    runtime.winds = buildWindsLayer(runtime.earthGroup, props.showWinds)
+    if (kuroshio) runtime.current = buildCurrentLayer(kuroshio.path, runtime.spinGroup, props.showCurrent)
+    runtime.winds = buildWindsLayer(runtime.spinGroup, props.showWinds)
 
     buildLabels(runtime)
+    applyTilt()
+    applyObserverLat()
+    applySelection()
   }
   bindEvents(runtime)
   applyLayers()
@@ -1878,7 +2277,7 @@ async function boot(): Promise<void> {
       })
       const cloudMesh = new THREE.Mesh(new THREE.SphereGeometry(1.011, 96, 48), cloudMat)
       cloudMesh.visible = props.showClouds
-      runtime.earthGroup.add(cloudMesh)
+      runtime.spinGroup.add(cloudMesh)
       runtime.cloudMesh = cloudMesh
       applyLayers()
     },
@@ -1906,6 +2305,37 @@ watch(
 )
 
 watch(
+  () => props.subsolarLon,
+  () => {
+    syncSun()
+  },
+)
+
+watch(
+  () => props.obliquity,
+  () => {
+    syncSun()
+    applyTilt()
+  },
+)
+
+watch(
+  () => props.observerLat,
+  () => {
+    applyObserverLat()
+  },
+)
+
+watch(
+  () => props.selectedCityId,
+  () => {
+    // 外部受控选中优先：组件内部的点击选中让位
+    localSelectedCityId.value = null
+    applySelection()
+  },
+)
+
+watch(
   () => [props.showClouds, props.showGraticule, props.showWinds, props.showCurrent],
   () => {
     applyLayers()
@@ -1913,7 +2343,14 @@ watch(
   },
 )
 
-defineExpose({ resetView })
+watch(
+  () => [props.viewOffsetX, props.viewOffsetY, props.fitPaddingBottom],
+  () => {
+    resize()
+  },
+)
+
+defineExpose({ resetView, focusLatLon })
 </script>
 
 <template>
@@ -2196,6 +2633,56 @@ defineExpose({ resetView })
   background: rgba(5, 9, 20, 0.55);
 }
 
+/* 防重叠：与城市标签在屏幕上相撞时，直射点标签改到上方或右下方，并带一条极细引导线 */
+.globe__labels :deep(.mk.sun.is-up span) {
+  top: auto;
+  bottom: 16px;
+}
+
+.globe__labels :deep(.mk.sun.is-right span) {
+  left: 16px;
+  top: 8px;
+  transform: none;
+}
+
+.globe__labels :deep(.mk.sun.is-up::after) {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: -16px;
+  width: 1px;
+  height: 10px;
+  background: rgba(255, 207, 90, 0.6);
+}
+
+.globe__labels :deep(.mk.sun.is-right::after) {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 4px;
+  width: 16px;
+  height: 1px;
+  background: rgba(255, 207, 90, 0.6);
+  transform-origin: 0 50%;
+  transform: rotate(38deg);
+}
+
+/* 国内城市的临时聚焦观测点：金色虚线环，缓慢旋转表示“正在观测这里” */
+.globe__labels :deep(.mk.focus i) {
+  left: -7px;
+  top: -7px;
+  width: 14px;
+  height: 14px;
+  background: rgba(255, 207, 90, 0.18);
+  border: 2px dashed var(--color-gold);
+  box-shadow: 0 0 12px rgba(255, 207, 90, 0.7);
+  animation: globe-spin 9s linear infinite;
+}
+
+.globe__labels :deep(.mk.focus span) {
+  color: var(--color-gold);
+}
+
 @keyframes globe-pulse {
   0% {
     transform: scale(0.35);
@@ -2242,6 +2729,8 @@ defineExpose({ resetView })
   color: #cfe3ff;
   background: transparent;
   border-color: transparent;
+  /* 北极亮白冰盖上文字容易发淡，补一层深色阴影 */
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.92), 0 0 8px rgba(0, 0, 0, 0.78);
 }
 
 /* ---------- 悬停提示 ---------- */

@@ -61,14 +61,27 @@ button {
   color: #ffffff;
 }
 
-/* ========== 玻璃面板工具类 ========== */
+/* ========== 玻璃面板工具类（方案 B：无硬边框，靠亮度阶梯与顶部柔光分层） ========== */
 .glass {
+  position: relative;
   background: var(--panel-bg);
   border: var(--panel-border);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   box-shadow: var(--panel-shadow);
   -webkit-backdrop-filter: var(--panel-blur);
   backdrop-filter: var(--panel-blur);
+}
+
+/* 顶部中央一线左右渐隐的玻璃高光：不靠四边硬框也能显出通透高级感 */
+.glass::before {
+  content: "";
+  position: absolute;
+  left: 12%;
+  right: 12%;
+  top: 0;
+  height: 1px;
+  background: var(--hairline-top);
+  pointer-events: none;
 }
 
 /* ========== 实验室页面骨架（三个实验室共用） ========== */
@@ -114,13 +127,12 @@ button {
   line-height: 1.7;
 }
 
-/* 选中信息（实验室 1 / 3 共用） */
+/* 选中信息（实验室 1 / 3 共用）：无边框亮度阶梯面，不再画四边硬框 */
 .lab-readout {
   margin-top: var(--space-4);
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-md);
-  border: 1px solid var(--color-line-soft);
-  background: rgba(8, 15, 32, 0.45);
+  background: var(--surface-soft);
 }
 
 .lab-readout-head {
