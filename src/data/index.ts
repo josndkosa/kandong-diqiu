@@ -33,10 +33,18 @@ function toCurrentKind(value: string): CurrentKind {
 }
 
 function toCurrent(raw: (typeof currentsRaw.items)[number]): OceanCurrent {
-  return { ...raw, kind: toCurrentKind(raw.kind) }
+  const { kind, focus, ...rest } = raw
+  // JSON 无法表达元组类型，focus 在这里收窄成 [纬度, 经度]
+  const anchor: [number, number] | null =
+    Array.isArray(focus) && focus.length >= 2 ? [focus[0], focus[1]] : null
+  return {
+    ...rest,
+    kind: toCurrentKind(kind),
+    ...(anchor ? { focus: anchor } : {}),
+  }
 }
 
-/** 洋流列表（目前只有已核准的黑潮） */
+/** 洋流列表（6 条教材核准洋流，顺序即面板卡片顺序） */
 export const currents: OceanCurrent[] = currentsRaw.items.map(toCurrent)
 
 /** 按 id 找城市 */

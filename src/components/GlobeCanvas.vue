@@ -18,8 +18,8 @@ import {
   dayOfYear,
   noonSolarAltitude,
 } from '@/composables/useSolar'
-import { coreCities, chinaCities, findCurrent } from '@/data'
-import type { City } from '@/data/types'
+import { coreCities, chinaCities, currents as currentCatalog } from '@/data'
+import type { City, CurrentKind, OceanCurrent } from '@/data/types'
 
 const DEG = Math.PI / 180
 
@@ -317,6 +317,12 @@ const PARALLELS = [
   { lat: -66.5, name: '南极圈 · 南纬 66.5°', cls: '' },
 ] as const
 
+/** 洋流配色：暖流珊瑚红、寒流冰川蓝（全站禁用紫色） */
+const CURRENT_STYLES = {
+  warm: { core: 0xff5a4d, glow: 0xff3b2f, head: 0xffd2b8, tail: 0xff3b2f, hover: 0xffd2c4 },
+  cold: { core: 0x4da6ff, glow: 0x2a82e8, head: 0xc4f4ff, tail: 0x2a82e8, hover: 0xd6f4ff },
+} as const
+
 interface CurrentParticle {
   phase: number
   speed: number
@@ -325,6 +331,12 @@ interface CurrentParticle {
 }
 
 interface CurrentLayer {
+  /** 对应 currents.json 的 id */
+  id: string
+  kind: CurrentKind
+  /** 季风洋流有两套路径（夏季 / 冬季），普通洋流为 all */
+  season: 'all' | 'summer' | 'winter'
+  data: OceanCurrent
   group: THREE.Group
   core: THREE.Mesh
   glow: THREE.Mesh
@@ -334,11 +346,15 @@ interface CurrentLayer {
   k: number
   ds: number
   n: number
+  /** 是否首尾闭合环流（西风漂流） */
+  closed: boolean
   /** 抽样点（球面单位向量 + 屏幕坐标），用于点击拾取 */
   screen: Array<{ p: THREE.Vector3; x: number; y: number; vis: boolean }>
 }
 
 interface WindsLayer {
+  /** trades = 原信风（实验室 1 行为不变）；global = 完整 6 大风带 */
+  mode: 'trades' | 'global'
   points: THREE.Points
   geo: THREE.BufferGeometry
   n: number
@@ -547,19 +563,32 @@ const _curB = new THREE.Vector3()
 const _curN = new THREE.Vector3()
 const _curT = new THREE.Vector3()
 
-function buildCurrentLayer(path: number[][], parent: THREE.Group, visible: boolean): CurrentLayer {
+/**
+ * 通用洋流层：暖流 / 寒流配色、闭合环流、季风洋流双路径都由同一套管线生成。
+ * path 为 [经度, 纬度] 自上游到下游；closed 为 true 时首尾闭合（西风漂流绕南极一圈）。
+ */
+function buildCurrentLayer(
+  data: OceanCurrent,
+  path: number[][],
+  season: CurrentLayer['season'],
+  parent: THREE.Group,
+  visible: boolean,
+): CurrentLayer {
   const group = new THREE.Group()
+  const closed = data.closed === true
   const points = path.map(([lon, lat]) => llVec(lat, lon, 1.008))
-  const curve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5)
+  const curve = new THREE.CatmullRomCurve3(points, closed, 'catmullrom', 0.5)
+  const style = CURRENT_STYLES[data.kind]
+  const segments = closed ? 320 : 240
 
   const core = new THREE.Mesh(
-    new THREE.TubeGeometry(curve, 240, 0.0042, 8, false),
-    new THREE.MeshBasicMaterial({ color: 0xff5a4d }),
+    new THREE.TubeGeometry(curve, segments, 0.0042, 8, closed),
+    new THREE.MeshBasicMaterial({ color: style.core }),
   )
   const glow = new THREE.Mesh(
-    new THREE.TubeGeometry(curve, 240, 0.013, 8, false),
+    new THREE.TubeGeometry(curve, segments, 0.013, 8, closed),
     new THREE.MeshBasicMaterial({
-      color: 0xff3b2f,
+      color: style.glow,
       transparent: true,
       opacity: 0.26,
       depthWrite: false,
@@ -570,7 +599,7 @@ function buildCurrentLayer(path: number[][], parent: THREE.Group, visible: boole
   group.add(glow)
 
   // 沿路径流动的粒子
-  const N = 120
+  const N = closed ? 200 : 120
   const K = 8
   const DS = 0.009
   const lut = curve.getSpacedPoints(511)
@@ -578,8 +607,8 @@ function buildCurrentLayer(path: number[][], parent: THREE.Group, visible: boole
   const col = new Float32Array(N * K * 3)
   const size = new Float32Array(N * K)
   const alpha = new Float32Array(N * K)
-  const head = new THREE.Color(0xffb08f)
-  const tail = new THREE.Color(0xff3b2f)
+  const head = new THREE.Color(style.head)
+  const tail = new THREE.Color(style.tail)
   const tmp = new THREE.Color()
   const parts: CurrentParticle[] = []
   for (let i = 0; i < N; i++) {
@@ -611,6 +640,10 @@ function buildCurrentLayer(path: number[][], parent: THREE.Group, visible: boole
   parent.add(group)
 
   return {
+    id: data.id,
+    kind: data.kind,
+    season,
+    data,
     group,
     core,
     glow,
@@ -620,6 +653,7 @@ function buildCurrentLayer(path: number[][], parent: THREE.Group, visible: boole
     k: K,
     ds: DS,
     n: N,
+    closed,
     screen: curve.getSpacedPoints(200).map((p) => ({ p: p.clone().normalize(), x: 0, y: 0, vis: false })),
   }
 }
@@ -636,7 +670,8 @@ function updateCurrentLayer(layer: CurrentLayer, time: number): void {
     const s = (part.phase + time * part.speed) % 1
     for (let k = 0; k < K; k++) {
       const j = i * K + k
-      const sk = s - k * DS
+      // 闭合环流把尾巴绕回起点，避免绕极流在接缝处断流
+      const sk = layer.closed ? (s - k * DS + 1) % 1 : s - k * DS
       if (sk < 0) {
         alphaArr[j] = 0
         continue
@@ -659,11 +694,44 @@ function updateCurrentLayer(layer: CurrentLayer, time: number): void {
   alpha.needsUpdate = true
 }
 
-/* ================= 信风层 ================= */
+/* ================= 风带层（trades 信风 / global 6 大风带） ================= */
 
-function buildWindsLayer(parent: THREE.Group, visible: boolean): WindsLayer {
-  // 北半球东北信风（自东北向西南）、南半球东南信风（自东南向西北），向赤道汇聚并向西
-  const N = 1300
+/** 每条风带的粒子数（global 模式均分到 6 条带） */
+const GLOBAL_WIND_PER_BELT = 160
+
+/**
+ * 6 大风带：起点纬 → 终点纬、纬向位移符号（+ 向东 / - 向西）、配色与速度。
+ * 严格按地转偏向力：北半球右偏、南半球左偏（风向按来向命名）。
+ * - 北半球东北信风：30°N → 0°，向西南（dlat < 0, dlon < 0）
+ * - 南半球东南信风：30°S → 0°，向西北（dlat > 0, dlon < 0）
+ * - 北半球盛行西风：30°N → 60°N，向东北（dlat > 0, dlon > 0）
+ * - 南半球盛行西风：30°S → 60°S，向东南（dlat < 0, dlon > 0）
+ * - 北半球极地东风：90°N → 60°N，向西南（dlat < 0, dlon < 0）
+ * - 南半球极地东风：90°S → 60°S，向西北（dlat > 0, dlon < 0）
+ */
+interface WindBeltSpec {
+  latStart: number
+  latEnd: number
+  lonSign: 1 | -1
+  head: number
+  tail: number
+  speedBase: number
+  speedSpread: number
+}
+
+const GLOBAL_WIND_BELTS: readonly WindBeltSpec[] = [
+  { latStart: 30, latEnd: 7, lonSign: -1, head: 0xdafdff, tail: 0x7ceeff, speedBase: 9, speedSpread: 4 },
+  { latStart: -30, latEnd: -7, lonSign: -1, head: 0xdafdff, tail: 0x7ceeff, speedBase: 9, speedSpread: 4 },
+  { latStart: 33, latEnd: 57, lonSign: 1, head: 0xcdeeff, tail: 0x4ec8ff, speedBase: 7.5, speedSpread: 3 },
+  { latStart: -33, latEnd: -57, lonSign: 1, head: 0xcdeeff, tail: 0x4ec8ff, speedBase: 7.5, speedSpread: 3 },
+  { latStart: 88, latEnd: 62, lonSign: -1, head: 0xe9f9ff, tail: 0x9fd8ff, speedBase: 10, speedSpread: 4 },
+  { latStart: -88, latEnd: -62, lonSign: -1, head: 0xe9f9ff, tail: 0x9fd8ff, speedBase: 10, speedSpread: 4 },
+]
+
+function buildWindsLayer(parent: THREE.Group, visible: boolean, mode: 'trades' | 'global'): WindsLayer {
+  const global = mode === 'global'
+  // trades：北半球东北信风（自东北向西南）、南半球东南信风（自东南向西北），向赤道汇聚并向西
+  const N = global ? GLOBAL_WIND_PER_BELT * GLOBAL_WIND_BELTS.length : 1300
   const K = 24
   const DS = 0.003
   const lat0 = new Float32Array(N)
@@ -677,25 +745,42 @@ function buildWindsLayer(parent: THREE.Group, visible: boolean): WindsLayer {
   const col = new Float32Array(N * K * 3)
   const size = new Float32Array(N * K)
   const alpha = new Float32Array(N * K)
-  const head = new THREE.Color(0xc4f4ff)
-  const tail = new THREE.Color(0x2bb8e8)
   const tmp = new THREE.Color()
+  const perBelt = global ? N / GLOBAL_WIND_BELTS.length : N / 2
   for (let i = 0; i < N; i++) {
-    const north = i < N / 2
-    const span = 25 + Math.random() * 8
-    lat0[i] = north ? 27 + Math.random() * 6 : -(27 + Math.random() * 6)
-    dlat[i] = north ? -(span - (3 + Math.random() * 3)) : span - (3 + Math.random() * 3)
+    let head: number
+    let tail: number
+    if (global) {
+      const belt = GLOBAL_WIND_BELTS[Math.min(GLOBAL_WIND_BELTS.length - 1, Math.floor(i / perBelt))]
+      lat0[i] = belt.latStart + (Math.random() - 0.5) * 3
+      dlat[i] = belt.latEnd - lat0[i]
+      dlon[i] = belt.lonSign * Math.abs(dlat[i]) * (2.0 + Math.random() * 0.45)
+      speed[i] = 1 / (belt.speedBase + Math.random() * belt.speedSpread)
+      head = belt.head
+      tail = belt.tail
+    } else {
+      const north = i < N / 2
+      const span = 25 + Math.random() * 8
+      lat0[i] = north ? 27 + Math.random() * 6 : -(27 + Math.random() * 6)
+      dlat[i] = north ? -(span - (3 + Math.random() * 3)) : span - (3 + Math.random() * 3)
+      dlon[i] = -Math.abs(dlat[i]) * (2.0 + Math.random() * 0.45) // 向西
+      speed[i] = 1 / (9 + Math.random() * 4)
+      head = 0xc4f4ff
+      tail = 0x2bb8e8
+    }
     lon0[i] = Math.random() * 360 - 180
-    dlon[i] = -Math.abs(dlat[i]) * (2.0 + Math.random() * 0.45) // 向西
     phase[i] = Math.random()
-    speed[i] = 1 / (9 + Math.random() * 4)
-    bright[i] = 0.55 + Math.random() * 0.45
+    bright[i] = global ? 0.42 + Math.random() * 0.32 : 0.55 + Math.random() * 0.45
+    const headColor = new THREE.Color(head)
+    const tailColor = new THREE.Color(tail)
+    const sizeBase = global ? 0.0185 : 0.022
+    const sizeSpread = global ? 0.0075 : 0.009
     for (let k = 0; k < K; k++) {
-      tmp.copy(head).lerp(tail, k / (K - 1))
+      tmp.copy(headColor).lerp(tailColor, k / (K - 1))
       col[(i * K + k) * 3] = tmp.r
       col[(i * K + k) * 3 + 1] = tmp.g
       col[(i * K + k) * 3 + 2] = tmp.b
-      size[i * K + k] = 0.022 - 0.009 * (k / (K - 1))
+      size[i * K + k] = sizeBase - sizeSpread * (k / (K - 1))
     }
   }
   const geo = new THREE.BufferGeometry()
@@ -709,15 +794,21 @@ function buildWindsLayer(parent: THREE.Group, visible: boolean): WindsLayer {
   points.visible = visible
   parent.add(points)
 
-  return { points, geo, n: N, k: K, ds: DS, lat0, dlat, lon0, dlon, phase, speed, bright }
+  return { mode, points, geo, n: N, k: K, ds: DS, lat0, dlat, lon0, dlon, phase, speed, bright }
 }
 
-function updateWindsLayer(layer: WindsLayer, time: number): void {
+/**
+ * 每帧更新风带粒子。
+ * global 模式下整条风带随 beltShiftDeg 南北平移（采样纬度钳制在 ±88°），
+ * trades 模式不随偏移变化，保持实验室 1 的原行为。
+ */
+function updateWindsLayer(layer: WindsLayer, time: number, shiftDeg: number): void {
   const posAttr = layer.geo.getAttribute('position') as THREE.BufferAttribute
   const alphaAttr = layer.geo.getAttribute('aAlpha') as THREE.BufferAttribute
   const posArr = posAttr.array as Float32Array
   const alphaArr = alphaAttr.array as Float32Array
   const { n: N, k: K, ds: DS } = layer
+  const shift = layer.mode === 'global' ? shiftDeg : 0
   for (let i = 0; i < N; i++) {
     const s = (layer.phase[i] + time * layer.speed[i]) % 1
     for (let k = 0; k < K; k++) {
@@ -727,7 +818,7 @@ function updateWindsLayer(layer: WindsLayer, time: number): void {
         alphaArr[j] = 0
         continue
       }
-      const lat = (layer.lat0[i] + layer.dlat[i] * sk) * DEG
+      const lat = Math.min(88, Math.max(-88, layer.lat0[i] + shift + layer.dlat[i] * sk)) * DEG
       const phi = (layer.lon0[i] + layer.dlon[i] * sk + 180) * DEG
       const ct = Math.cos(lat)
       posArr[j * 3] = -Math.cos(phi) * ct
@@ -739,6 +830,97 @@ function updateWindsLayer(layer: WindsLayer, time: number): void {
   }
   posAttr.needsUpdate = true
   alphaAttr.needsUpdate = true
+}
+
+/* ================= 气压带（7 条半透明软边纬向环带） ================= */
+
+/** 气压带：低气压上升多云雨（青蓝）/ 高气压下沉干燥（暖金） */
+interface PressureBeltSpec {
+  key: string
+  lat: number
+  halfWidth: number
+  type: 'low' | 'high'
+  name: string
+  /** 是否随太阳直射点南北平移（极地高压带固定） */
+  shifts: boolean
+}
+
+const PRESSURE_BELTS: readonly PressureBeltSpec[] = [
+  { key: 'eq', lat: 0, halfWidth: 7.5, type: 'low', name: '赤道低压带', shifts: true },
+  { key: 'stn', lat: 30, halfWidth: 8.5, type: 'high', name: '副热带高压带', shifts: true },
+  { key: 'sts', lat: -30, halfWidth: 8.5, type: 'high', name: '副热带高压带', shifts: true },
+  { key: 'spn', lat: 60, halfWidth: 7, type: 'low', name: '副极地低压带', shifts: true },
+  { key: 'sps', lat: -60, halfWidth: 7, type: 'low', name: '副极地低压带', shifts: true },
+  { key: 'pn', lat: 85, halfWidth: 5, type: 'high', name: '极地高压带', shifts: false },
+  { key: 'ps', lat: -85, halfWidth: 5, type: 'high', name: '极地高压带', shifts: false },
+]
+
+/** 气压带标签所在经线（可见正面，便于课堂指认） */
+const PRESSURE_LABEL_LON = 95
+
+const BELT_VERT = /* glsl */ `
+varying vec2 vUv;
+void main() {
+  vUv = uv;
+  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}`
+
+const BELT_FRAG = /* glsl */ `
+uniform vec3 uColor;
+uniform float uAlpha;
+varying vec2 vUv;
+void main() {
+  // 上下边缘渐隐，形成通透的软边环带
+  float edge = smoothstep(0.0, 0.42, vUv.y) * smoothstep(1.0, 0.58, vUv.y);
+  gl_FragColor = vec4(uColor, uAlpha * edge);
+  #include <colorspace_fragment>
+}`
+
+/** 生成一条纬向软边环带（球面半径 1.005，位于地表之上、云层之下） */
+function buildBeltStrip(latCenter: number, halfWidth: number, type: 'low' | 'high'): THREE.Mesh {
+  const R = 1.005
+  const rows = 6
+  const cols = 96
+  const low = latCenter - halfWidth
+  const high = latCenter + halfWidth
+  const pos: number[] = []
+  const uv: number[] = []
+  const idx: number[] = []
+  for (let i = 0; i <= rows; i++) {
+    const t = i / rows
+    const lat = low + (high - low) * t
+    for (let j = 0; j <= cols; j++) {
+      const lon = -180 + (360 * j) / cols
+      const p = llVec(lat, lon, R)
+      pos.push(p.x, p.y, p.z)
+      uv.push(j / cols, t)
+    }
+  }
+  const stride = cols + 1
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < cols; j++) {
+      const a = i * stride + j
+      idx.push(a, a + stride, a + 1, a + 1, a + stride, a + stride + 1)
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3))
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2))
+  geo.setIndex(idx)
+  return new THREE.Mesh(
+    geo,
+    new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: new THREE.Color(type === 'low' ? 0x3ecdf2 : 0xffbe4d) },
+        uAlpha: { value: type === 'low' ? 0.2 : 0.18 },
+      },
+      vertexShader: BELT_VERT,
+      fragmentShader: BELT_FRAG,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    }),
+  )
 }
 
 /* ================= 贴图加载（多源回退 + 超时） ================= */
@@ -810,8 +992,20 @@ const props = withDefaults(
     showGraticule?: boolean
     /** 信风（风带示意） */
     showWinds?: boolean
-    /** 洋流（目前只有黑潮） */
+    /** 洋流（currents.json 中的全部已核准洋流） */
     showCurrent?: boolean
+    /** 是否显示五城标记与拾取（实验室 3 关闭，让洋流 / 风带画幅更清爽） */
+    showCities?: boolean
+    /** 风带模式：trades 仅信风（默认，行为与实验室 1 一致）；global 完整 6 大风带 */
+    windMode?: 'trades' | 'global'
+    /** 是否渲染 7 大气压带半透明环带与标签 */
+    showPressureBelts?: boolean
+    /** 气压带与 6 大风带的南北平移角（度），约 -8..+8 */
+    beltShiftDeg?: number
+    /** 北印度洋季风洋流的季节：summer 顺时针（西南季风）/ winter 逆时针（东北季风） */
+    monsoonSeason?: 'summer' | 'winter'
+    /** 外部受控高亮洋流 id（点击洋流卡片时同步球面高亮） */
+    selectedCurrentId?: string | null
     /**
      * 首页大地球模式（在挂载时生效）：只保留地球、云层、大气辉光与星空，
      * 地球放大并偏右（窄屏居中在上半部），慢速自转，可拖动。
@@ -843,6 +1037,12 @@ const props = withDefaults(
     showGraticule: false,
     showWinds: false,
     showCurrent: false,
+    showCities: true,
+    windMode: 'trades',
+    showPressureBelts: false,
+    beltShiftDeg: 0,
+    monsoonSeason: 'summer',
+    selectedCurrentId: null,
     hero: false,
     subsolarLon: SUBSOLAR_LON_DEG,
     obliquity: OBLIQUITY_DEG,
@@ -881,7 +1081,7 @@ const hasDragged = ref(false)
 
 /* 选中态只影响本组件内的视觉高亮，信息展示交给父组件 */
 const localSelectedCityId = ref<string | null>(null)
-const selectedCurrentId = ref<string | null>(null)
+const localSelectedCurrentId = ref<string | null>(null)
 
 interface CityMarker {
   city: City
@@ -896,8 +1096,10 @@ interface CityMarker {
 interface LabelTag {
   el: HTMLDivElement
   pos: THREE.Vector3
-  kind: 'graticule' | 'winds' | 'current' | 'axis'
+  kind: 'graticule' | 'winds' | 'current' | 'pressure' | 'axis'
   world: boolean
+  /** 仅在该风带模式下显示（信风 / 6 大风带） */
+  windMode?: 'trades' | 'global'
 }
 
 interface GlobeRuntime {
@@ -923,8 +1125,15 @@ interface GlobeRuntime {
   cloudMesh: THREE.Mesh | null
   cloudMat: THREE.ShaderMaterial | null
   graticule: THREE.Group | null
-  current: CurrentLayer | null
+  /** 全部已核准洋流（季风洋流夏季 / 冬季各一层） */
+  currents: CurrentLayer[]
   winds: WindsLayer | null
+  /** 7 大气压带环带（随 beltShiftDeg 重建） */
+  pressureGroup: THREE.Group | null
+  /** 气压带标签（纬度随偏移更新） */
+  pressureTags: Array<{ lat: number; shifts: boolean; tag: LabelTag }>
+  /** 风带标签（global 模式下随偏移移动的信风标签） */
+  windTags: Array<{ lat: number; tag: LabelTag }>
   /** 观测纬线圈（observerLat 为 null 时不存在） */
   observerRing: THREE.Mesh | null
   /** 倾角弧（随黄赤交角重建） */
@@ -1104,6 +1313,33 @@ function resize(): void {
       if (uniforms && uniforms.uScale) uniforms.uScale.value = scale
     }
   })
+}
+
+/** 运行中新建的粒子层要立刻拿到当前透视缩放，否则粒子大小会停在默认值 */
+function updatePointScale(runtime: GlobeRuntime): void {
+  const scale = (runtime.viewH * runtime.pixelRatio) / 2 / Math.tan((runtime.camera.fov * DEG) / 2)
+  runtime.scene.traverse((obj) => {
+    const material = (obj as unknown as { material?: THREE.Material | THREE.Material[] }).material
+    const list = Array.isArray(material) ? material : material ? [material] : []
+    for (const item of list) {
+      const uniforms = (item as THREE.ShaderMaterial).uniforms
+      if (uniforms && uniforms.uScale) uniforms.uScale.value = scale
+    }
+  })
+}
+
+/** 切换风带模式：释放旧粒子层并按新模式重建（trades 与原信风行为一致） */
+function rebuildWindLayer(): void {
+  const runtime = rt
+  if (!runtime) return
+  if (runtime.winds) {
+    runtime.spinGroup.remove(runtime.winds.points)
+    disposeObject(runtime.winds.points)
+    runtime.winds = null
+  }
+  runtime.winds = buildWindsLayer(runtime.spinGroup, props.showWinds, props.windMode)
+  updatePointScale(runtime)
+  applyLayers()
 }
 
 function updateCamera(dt: number): void {
@@ -1411,7 +1647,48 @@ function applyLayers(): void {
   if (runtime.cloudMesh) runtime.cloudMesh.visible = props.showClouds
   if (runtime.graticule) runtime.graticule.visible = props.showGraticule
   if (runtime.winds) runtime.winds.points.visible = props.showWinds
-  if (runtime.current) runtime.current.group.visible = props.showCurrent
+  if (runtime.pressureGroup) runtime.pressureGroup.visible = props.showPressureBelts
+  for (const layer of runtime.currents) {
+    const seasonOn = layer.season === 'all' || layer.season === props.monsoonSeason
+    layer.group.visible = props.showCurrent && seasonOn
+  }
+}
+
+/**
+ * 重建 7 大气压带环带（几何体随 beltShiftDeg 变化，旧的及时 dispose），
+ * 并同步气压带标签的纬度位置。
+ */
+function applyPressureBelts(): void {
+  const runtime = rt
+  if (!runtime) return
+  if (runtime.pressureGroup) {
+    runtime.spinGroup.remove(runtime.pressureGroup)
+    disposeObject(runtime.pressureGroup)
+    runtime.pressureGroup = null
+  }
+  const group = new THREE.Group()
+  for (const belt of PRESSURE_BELTS) {
+    const shift = belt.shifts ? props.beltShiftDeg : 0
+    const lat = clamp(belt.lat + shift, -89, 89)
+    group.add(buildBeltStrip(lat, belt.halfWidth, belt.type))
+  }
+  group.visible = props.showPressureBelts
+  runtime.spinGroup.add(group)
+  runtime.pressureGroup = group
+
+  for (const item of runtime.pressureTags) {
+    const shift = item.shifts ? props.beltShiftDeg : 0
+    item.tag.pos.copy(llVec(clamp(item.lat + shift, -88, 88), PRESSURE_LABEL_LON, 1))
+  }
+}
+
+/** 风带标签（global 模式下随气压带一起南北平移） */
+function applyWindTags(): void {
+  const runtime = rt
+  if (!runtime) return
+  for (const item of runtime.windTags) {
+    item.tag.pos.copy(llVec(clamp(item.lat + props.beltShiftDeg, -88, 88), 150, 1))
+  }
 }
 
 /* ================= 标签（DOM 叠加层） ================= */
@@ -1427,19 +1704,22 @@ function createMarkerEl(name: string, className: string): HTMLDivElement {
 }
 
 function buildLabels(runtime: GlobeRuntime): void {
-  runtime.markers = coreCities.map((city) => {
-    const el = createMarkerEl(city.name, 'mk')
-    runtime.labelsHost.appendChild(el)
-    return {
-      city,
-      el,
-      pos: llVec(city.lat, city.lon, 1),
-      sx: 0,
-      sy: 0,
-      vis: false,
-      labelW: 0,
-    }
-  })
+  // 实验室 3 关闭五城标记：不建 DOM、不参与拾取，画幅更清爽
+  runtime.markers = props.showCities
+    ? coreCities.map((city) => {
+        const el = createMarkerEl(city.name, 'mk')
+        runtime.labelsHost.appendChild(el)
+        return {
+          city,
+          el,
+          pos: llVec(city.lat, city.lon, 1),
+          sx: 0,
+          sy: 0,
+          vis: false,
+          labelW: 0,
+        }
+      })
+    : []
 
   const sunEl = createMarkerEl('太阳直射点', 'mk sun')
   runtime.labelsHost.appendChild(sunEl)
@@ -1470,16 +1750,37 @@ function buildLabels(runtime: GlobeRuntime): void {
     return tag
   }
 
-  const kuroshio = findCurrent('kuroshio')
-  if (kuroshio) addTag('red', kuroshio.name, llVec(29.2, 123.2, 1), 'current')
-  addTag('cyan', '东北信风', llVec(22, 150, 1), 'winds')
-  addTag('cyan', '东南信风', llVec(-22, 150, 1), 'winds')
+  // 每条洋流一枚克制的名称标签（放在 focus 指定的最佳观测位置）
+  for (const current of currentCatalog) {
+    const anchor = current.focus ?? midpointOfPath(current.path)
+    addTag(
+      current.kind === 'warm' ? 'red' : 'blue',
+      current.name,
+      llVec(anchor[0], anchor[1], 1),
+      'current',
+    )
+  }
+
+  // 信风标签只在 trades 模式出现；global 模式由气压带与剖面图承担命名，避免标签拥挤
+  runtime.windTags = []
+  const northTrade = addTag('cyan', '东北信风', llVec(22, 150, 1), 'winds')
+  const southTrade = addTag('cyan', '东南信风', llVec(-22, 150, 1), 'winds')
+  northTrade.windMode = 'trades'
+  southTrade.windMode = 'trades'
+
   for (const lat of [0, 23.5, -23.5, 66.5, -66.5]) {
     const parallel = PARALLELS.find((item) => item.lat === lat)
     if (!parallel) continue
     for (const lon of [148, 265, 25]) {
       addTag(`lat ${parallel.cls}`, parallel.name.split(' · ')[0], llVec(lat, lon, 1), 'graticule')
     }
+  }
+
+  // 气压带标签（纬度在 applyPressureBelts 中随偏移更新）
+  runtime.pressureTags = []
+  for (const belt of PRESSURE_BELTS) {
+    const tag = addTag(belt.type === 'low' ? 'belt-low' : 'belt-high', belt.name, llVec(belt.lat, PRESSURE_LABEL_LON, 1), 'pressure')
+    runtime.pressureTags.push({ lat: belt.lat, shifts: belt.shifts, tag })
   }
 
   // 地轴与倾角（世界坐标，不随地球自转）
@@ -1500,6 +1801,12 @@ function buildLabels(runtime: GlobeRuntime): void {
   const sunText = runtime.sunMarkerEl.lastElementChild as HTMLElement | null
   runtime.sunLabelW = sunText?.offsetWidth ?? 0
   runtime.sunLabelH = sunText?.offsetHeight ?? 0
+}
+
+/** 洋流标签的兜底锚点：路径中点 [纬度, 经度] */
+function midpointOfPath(path: number[][]): [number, number] {
+  const point = path[Math.floor(path.length / 2)] ?? path[0] ?? [0, 0]
+  return [point[1], point[0]]
 }
 
 const projected = { x: 0, y: 0, facing: 0 }
@@ -1656,11 +1963,13 @@ function updateLabels(): void {
     graticule: props.showGraticule,
     winds: props.showWinds,
     current: props.showCurrent,
+    pressure: props.showPressureBelts,
     axis: true,
   }
 
   for (const tag of runtime.tags) {
-    if (!layerVisible[tag.kind]) {
+    const windModeOn = tag.windMode === undefined || tag.windMode === props.windMode
+    if (!layerVisible[tag.kind] || !windModeOn) {
       placeLabel(tag.el, 0, 0, 0)
       continue
     }
@@ -1669,12 +1978,15 @@ function updateLabels(): void {
     placeLabel(tag.el, p.x, p.y, opacity)
   }
 
-  if (runtime.current && props.showCurrent) {
-    for (const sample of runtime.current.screen) {
-      const p = project(sample.p, false)
-      sample.x = p.x
-      sample.y = p.y
-      sample.vis = p.facing > 0.02
+  if (props.showCurrent) {
+    for (const layer of runtime.currents) {
+      if (!layer.group.visible) continue
+      for (const sample of layer.screen) {
+        const p = project(sample.p, false)
+        sample.x = p.x
+        sample.y = p.y
+        sample.vis = p.facing > 0.02
+      }
     }
   }
 }
@@ -1683,7 +1995,7 @@ function updateLabels(): void {
 
 type Hit =
   | { kind: 'city'; index: number }
-  | { kind: 'current' }
+  | { kind: 'current'; index: number }
   | { kind: 'lat'; name: string }
   | null
 
@@ -1707,13 +2019,21 @@ function pickAt(x: number, y: number): Hit {
   })
   if (bestIndex >= 0 && bestDistance < 18) return { kind: 'city', index: bestIndex }
 
-  if (props.showCurrent && runtime.current) {
+  if (props.showCurrent) {
+    let bestLayer = -1
     let nearest = 1e9
-    for (const sample of runtime.current.screen) {
-      if (!sample.vis) continue
-      nearest = Math.min(nearest, Math.hypot(x - sample.x, y - sample.y))
-    }
-    if (nearest < 14) return { kind: 'current' }
+    runtime.currents.forEach((layer, index) => {
+      if (!layer.group.visible) return
+      for (const sample of layer.screen) {
+        if (!sample.vis) continue
+        const distance = Math.hypot(x - sample.x, y - sample.y)
+        if (distance < nearest) {
+          nearest = distance
+          bestLayer = index
+        }
+      }
+    })
+    if (bestLayer >= 0 && nearest < 14) return { kind: 'current', index: bestLayer }
   }
 
   if (props.showGraticule) {
@@ -1768,14 +2088,17 @@ function applyHover(hit: Hit): void {
 
 function applyCurrentHighlight(): void {
   const runtime = rt
-  if (!runtime || !runtime.current) return
-  const on =
-    selectedCurrentId.value === 'kuroshio' ||
-    (runtime.hover.kind === 'current' && props.showCurrent)
-  const coreMaterial = runtime.current.core.material as THREE.MeshBasicMaterial
-  const glowMaterial = runtime.current.glow.material as THREE.MeshBasicMaterial
-  coreMaterial.color.set(on ? 0xffd2c4 : 0xff5a4d)
-  glowMaterial.opacity = on ? 0.62 : 0.26
+  if (!runtime) return
+  const activeId = props.selectedCurrentId ?? localSelectedCurrentId.value
+  runtime.currents.forEach((layer, index) => {
+    const on =
+      layer.id === activeId ||
+      (runtime.hover.kind === 'current' && runtime.hover.index === index && props.showCurrent)
+    const coreMaterial = layer.core.material as THREE.MeshBasicMaterial
+    const glowMaterial = layer.glow.material as THREE.MeshBasicMaterial
+    coreMaterial.color.set(on ? CURRENT_STYLES[layer.kind].hover : CURRENT_STYLES[layer.kind].core)
+    glowMaterial.opacity = on ? 0.62 : 0.26
+  })
 }
 
 function updateHover(x: number, y: number): void {
@@ -1790,7 +2113,10 @@ function updateHover(x: number, y: number): void {
     const city = runtime?.markers[hit.index]?.city
     if (city) showTip(`${city.name} · 点击查看昼长`, x, y)
   } else if (hit.kind === 'current') {
-    showTip('黑潮（日本暖流）· 点击查看', x, y)
+    const data = runtime?.currents[hit.index]?.data
+    if (data) {
+      showTip(`${data.name}（${data.kind === 'warm' ? '暖流' : '寒流'}）· 点击查看`, x, y)
+    }
   } else {
     showTip(hit.name, x, y)
   }
@@ -1798,7 +2124,7 @@ function updateHover(x: number, y: number): void {
 
 function clearSelection(): void {
   localSelectedCityId.value = null
-  selectedCurrentId.value = null
+  localSelectedCurrentId.value = null
   applySelection()
   applyCurrentHighlight()
   emit('select-clear')
@@ -1810,7 +2136,7 @@ function selectCity(index: number): void {
   const marker = runtime.markers[index]
   const city = marker.city
   localSelectedCityId.value = city.id
-  selectedCurrentId.value = null
+  localSelectedCurrentId.value = null
   applySelection()
   applyCurrentHighlight()
 
@@ -1826,14 +2152,14 @@ function selectCity(index: number): void {
   })
 }
 
-function selectCurrent(): void {
-  const current = findCurrent('kuroshio')
-  if (!current) return
-  selectedCurrentId.value = current.id
+function selectCurrent(index: number): void {
+  const layer = rt?.currents[index]
+  if (!layer) return
+  localSelectedCurrentId.value = layer.id
   localSelectedCityId.value = null
   applySelection()
   applyCurrentHighlight()
-  emit('current-click', { current })
+  emit('current-click', { current: layer.data })
 }
 
 /* ================= 事件绑定 ================= */
@@ -1901,7 +2227,7 @@ function bindEvents(runtime: GlobeRuntime): void {
     if (!current.moved && event.type === 'pointerup') {
       const hit = pickAt(point.x, point.y)
       if (hit && hit.kind === 'city') selectCity(hit.index)
-      else if (hit && hit.kind === 'current') selectCurrent()
+      else if (hit && hit.kind === 'current') selectCurrent(hit.index)
       else clearSelection()
     }
     updateHover(point.x, point.y)
@@ -1968,8 +2294,12 @@ function frame(now: number): void {
     runtime.cloudMesh.rotation.y += dt * 0.012
     syncCloudSun(runtime)
   }
-  if (runtime.winds && props.showWinds) updateWindsLayer(runtime.winds, now / 1000)
-  if (runtime.current && props.showCurrent) updateCurrentLayer(runtime.current, now / 1000)
+  if (runtime.winds && props.showWinds) updateWindsLayer(runtime.winds, now / 1000, props.beltShiftDeg)
+  if (props.showCurrent) {
+    for (const layer of runtime.currents) {
+      if (layer.group.visible) updateCurrentLayer(layer, now / 1000)
+    }
+  }
 
   if (runtime.nightTarget !== runtime.uNight.value) {
     runtime.uNight.value += (runtime.nightTarget - runtime.uNight.value) * (1 - Math.exp(-dt * 3))
@@ -2097,8 +2427,11 @@ async function boot(): Promise<void> {
     cloudMesh: null,
     cloudMat: null,
     graticule: null,
-    current: null,
+    currents: [],
     winds: null,
+    pressureGroup: null,
+    pressureTags: [],
+    windTags: [],
     observerRing: null,
     tiltArc: null,
     tiltDeg: displayTiltDeg(props.obliquity),
@@ -2261,16 +2594,31 @@ async function boot(): Promise<void> {
     )
     scene.add(runtime.tiltArc)
 
-    // 经纬网 / 洋流 / 信风（都挂在 spinGroup 上，随地球自转）
+    // 经纬网 / 洋流 / 风带（都挂在 spinGroup 上，随地球自转）
     runtime.graticule = buildGraticule(runtime.spinGroup, props.showGraticule)
-    const kuroshio = findCurrent('kuroshio')
-    if (kuroshio) runtime.current = buildCurrentLayer(kuroshio.path, runtime.spinGroup, props.showCurrent)
-    runtime.winds = buildWindsLayer(runtime.spinGroup, props.showWinds)
+    // 全部已核准洋流：季风洋流预先建好夏季 / 冬季两套管线，切换季节只切 visible，
+    // 既不产生运行时卡顿，也不会有旧几何体泄漏
+    for (const current of currentCatalog) {
+      if (current.winterPath && current.winterPath.length > 1) {
+        runtime.currents.push(
+          buildCurrentLayer(current, current.path, 'summer', runtime.spinGroup, false),
+          buildCurrentLayer(current, current.winterPath, 'winter', runtime.spinGroup, false),
+        )
+      } else {
+        runtime.currents.push(
+          buildCurrentLayer(current, current.path, 'all', runtime.spinGroup, false),
+        )
+      }
+    }
+    runtime.winds = buildWindsLayer(runtime.spinGroup, props.showWinds, props.windMode)
 
     buildLabels(runtime)
     applyTilt()
     applyObserverLat()
     applySelection()
+    applyPressureBelts()
+    applyWindTags()
+    updatePointScale(runtime)
   }
   bindEvents(runtime)
   applyLayers()
@@ -2382,9 +2730,33 @@ watch(
 )
 
 watch(
-  () => [props.showClouds, props.showGraticule, props.showWinds, props.showCurrent],
+  () => [props.showClouds, props.showGraticule, props.showWinds, props.showCurrent, props.showPressureBelts, props.monsoonSeason],
   () => {
     applyLayers()
+    applyCurrentHighlight()
+  },
+)
+
+watch(
+  () => props.beltShiftDeg,
+  () => {
+    applyPressureBelts()
+    applyWindTags()
+  },
+)
+
+watch(
+  () => props.windMode,
+  () => {
+    rebuildWindLayer()
+  },
+)
+
+watch(
+  () => props.selectedCurrentId,
+  () => {
+    // 外部受控选中优先：组件内部的点击选中让位
+    localSelectedCurrentId.value = null
     applyCurrentHighlight()
   },
 )
@@ -2760,6 +3132,28 @@ defineExpose({ resetView, focusLatLon })
 .globe__labels :deep(.tag.cyan span) {
   color: #b9f1ff;
   border-color: rgba(95, 227, 255, 0.45);
+}
+
+/* 寒流名称标签（冰川蓝） */
+.globe__labels :deep(.tag.blue span) {
+  color: #c9e8ff;
+  border-color: rgba(77, 166, 255, 0.55);
+}
+
+/* 气压带标签：只留一层面纱底与文字，不抢地球画幅 */
+.globe__labels :deep(.tag.belt-low span),
+.globe__labels :deep(.tag.belt-high span) {
+  background: rgba(5, 9, 20, 0.42);
+  border-color: transparent;
+  letter-spacing: 0.04em;
+}
+
+.globe__labels :deep(.tag.belt-low span) {
+  color: #a9ecff;
+}
+
+.globe__labels :deep(.tag.belt-high span) {
+  color: #ffe0a0;
 }
 
 .globe__labels :deep(.tag.lat span) {

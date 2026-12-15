@@ -43,6 +43,14 @@ export interface OceanCurrent {
   summary: string
   /** 对沿岸气候的影响 */
   climateEffect: string
+  /** 是否首尾闭合的环流（西风漂流为 true，绕南极一圈无接缝） */
+  closed?: boolean
+  /** 北半球冬季流向路径（北印度洋季风洋流专用，与夏季 path 流向严格相反） */
+  winterPath?: number[][]
+  /** 所属环流体系说明，例如“北太平洋副热带环流 · 西支（顺时针）” */
+  gyre?: string
+  /** 最佳观测视角 [纬度, 经度]，点击洋流卡片时地球平滑转到此位置 */
+  focus?: [number, number]
 }
 
 /** cities.json 文件结构 */
