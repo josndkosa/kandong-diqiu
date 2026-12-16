@@ -129,23 +129,36 @@ function focusOf(current: OceanCurrent): [number, number] {
   return [point[1], point[0]]
 }
 
-function pickCurrent(current: OceanCurrent): void {
+function selectCurrent(current: OceanCurrent): void {
   selectedCurrentId.value = current.id
   const [lat, lon] = focusOf(current)
   globeRef.value?.focusLatLon(lat, lon)
 }
 
+/** 列表内点击：再次点击已选中的洋流取消选中并关闭右侧浮卡 */
+function pickCurrent(current: OceanCurrent): void {
+  if (selectedCurrentId.value === current.id) {
+    selectedCurrentId.value = null
+    return
+  }
+  selectCurrent(current)
+}
+
+/** 关闭右上角洋流详情浮卡（× / 点击地球空白 / Esc） */
+function closeCurrentCard(): void {
+  selectedCurrentId.value = null
+}
+
 function onCurrentClick(payload: CurrentClickPayload): void {
-  // 在 3D 地球上点到辅助洋流，或点到当前筛选之外的洋流：自动切回「全部」再高亮展开
-  const secondary = payload.current.tier === 'secondary'
-  if (
-    !filteredCurrents.value.includes(payload.current) ||
-    (secondary && basinFilter.value !== 'all')
-  ) {
+  // 只在「洋流与气候」Tab 内点到筛选之外的洋流时切回「全部」；不抢占其他 Tab
+  if (tab.value === 'currents' && !filteredCurrents.value.includes(payload.current)) {
     basinFilter.value = 'all'
   }
-  tab.value = 'currents'
-  pickCurrent(payload.current)
+  selectCurrent(payload.current)
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') closeCurrentCard()
 }
 
 /** 北印度洋季风洋流详情里的夏 / 冬快捷对比 */
@@ -334,10 +347,12 @@ onMounted(() => {
   checkSeasonShift()
   updateViewOffset()
   window.addEventListener('resize', updateViewOffset)
+  window.addEventListener('keydown', onKeydown)
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', updateViewOffset)
+  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
@@ -362,6 +377,7 @@ onBeforeUnmount(() => {
         :view-offset-y="viewOffsetY"
         :fit-padding-bottom="fitPaddingBottom"
         @current-click="onCurrentClick"
+        @select-clear="closeCurrentCard"
       />
     </div>
 
@@ -594,56 +610,8 @@ onBeforeUnmount(() => {
               <span v-if="current.alias" class="cur__alias">{{ current.alias }}</span>
             </button>
           </div>
-          <p class="hint">点击任意卡片或在 3D 地球上点击洋流：高亮并转向最佳观测位置。</p>
+          <p class="hint">点击列表中任意洋流，或在 3D 地球上直接点击洋流线，右侧将弹出详解卡。</p>
         </section>
-
-        <section v-if="selectedCurrent" class="detail">
-          <div class="detail__head">
-            <span class="detail__name">{{ selectedCurrent.name }}</span>
-            <span
-              class="cur__badge"
-              :class="selectedCurrent.kind === 'warm' ? 'is-warm' : 'is-cold'"
-            >
-              {{ selectedCurrent.kind === 'warm' ? '暖流' : '寒流' }}
-            </span>
-          </div>
-          <div class="detail__line">
-            <span class="detail__k">所属环流</span>
-            <span class="detail__v">{{ selectedCurrent.gyre ?? '—' }}</span>
-          </div>
-          <div class="detail__line">
-            <span class="detail__k">流向概述</span>
-            <span class="detail__v">{{ selectedCurrent.summary }}</span>
-          </div>
-          <div class="detail__line">
-            <span class="detail__k">沿岸气候影响</span>
-            <span class="detail__v">{{ selectedCurrent.climateEffect }}</span>
-          </div>
-
-          <div v-if="selectedCurrent.id === 'north-indian-monsoon'" class="monsoon">
-            <p class="monsoon__title">季风反转演示（夏顺冬逆）</p>
-            <div class="monsoon__actions">
-              <button
-                type="button"
-                class="btn"
-                :class="{ 'is-on': monsoonSeason === 'summer' }"
-                @click="setMonsoonSeason('summer')"
-              >
-                切到北半球夏（顺时针）
-              </button>
-              <button
-                type="button"
-                class="btn btn--gold"
-                :class="{ 'is-on': monsoonSeason === 'winter' }"
-                @click="setMonsoonSeason('winter')"
-              >
-                切到北半球冬（逆时针）
-              </button>
-            </div>
-            <p class="monsoon__now">当前：{{ monsoonLabel }}</p>
-          </div>
-        </section>
-        <p v-else class="hint hint--empty">先选一条洋流，查看它所属的环流体系与沿岸气候影响。</p>
       </div>
 
       <!-- Tab 3：验证与小测 -->
@@ -693,6 +661,79 @@ onBeforeUnmount(() => {
         气压带风带为理想化均匀地表三圈环流示意模型；洋流路径据高中地理教材核准。
       </p>
     </aside>
+
+    <!-- 右上角：独立洋流详情浮卡 -->
+    <Transition name="card-pop">
+      <aside
+        v-if="selectedCurrent"
+        class="current-card glass"
+        :class="{ 'is-dock-collapsed': dockCollapsed }"
+        aria-label="洋流详情"
+      >
+        <header class="cc-head">
+          <div class="cc-titles">
+            <h2 class="cc-name">{{ selectedCurrent.name }}</h2>
+            <p v-if="selectedCurrent.alias" class="cc-alias">{{ selectedCurrent.alias }}</p>
+          </div>
+          <span
+            class="cur__badge cc-badge"
+            :class="selectedCurrent.kind === 'warm' ? 'is-warm' : 'is-cold'"
+          >
+            {{ selectedCurrent.kind === 'warm' ? '暖流' : '寒流' }}
+          </span>
+          <button
+            type="button"
+            class="cc-close"
+            aria-label="关闭洋流详情"
+            @click="closeCurrentCard"
+          >
+            <svg viewBox="0 0 14 14" aria-hidden="true">
+              <path d="M3.6 3.6l6.8 6.8M10.4 3.6l-6.8 6.8" />
+            </svg>
+          </button>
+        </header>
+
+        <div class="cc-body">
+          <div class="detail__line">
+            <span class="detail__k">所属环流</span>
+            <span class="detail__v">{{ selectedCurrent.gyre ?? '—' }}</span>
+          </div>
+          <div class="detail__line">
+            <span class="detail__k">流向概述</span>
+            <span class="detail__v">{{ selectedCurrent.summary }}</span>
+          </div>
+          <div class="detail__line">
+            <span class="detail__k">沿岸气候影响</span>
+            <span class="detail__v">{{ selectedCurrent.climateEffect }}</span>
+          </div>
+        </div>
+
+        <div v-if="selectedCurrent.id === 'north-indian-monsoon'" class="monsoon">
+          <p class="monsoon__title">季风反转演示（夏顺冬逆）</p>
+          <div class="monsoon__actions">
+            <button
+              type="button"
+              class="btn"
+              :class="{ 'is-on': monsoonSeason === 'summer' }"
+              @click="setMonsoonSeason('summer')"
+            >
+              切到北半球夏（顺时针）
+            </button>
+            <button
+              type="button"
+              class="btn btn--gold"
+              :class="{ 'is-on': monsoonSeason === 'winter' }"
+              @click="setMonsoonSeason('winter')"
+            >
+              切到北半球冬（逆时针）
+            </button>
+          </div>
+          <p class="monsoon__now">当前：{{ monsoonLabel }}</p>
+        </div>
+
+        <p class="cc-hint">按 Esc 或点击地球空白处关闭</p>
+      </aside>
+    </Transition>
 
     <!-- 底部：三圈环流垂直剖面条 -->
     <section class="lab3-dock glass" :class="{ 'is-collapsed': dockCollapsed }">
@@ -1151,13 +1192,7 @@ onBeforeUnmount(() => {
   line-height: 1.7;
 }
 
-.hint--empty {
-  padding: var(--space-3);
-  border-radius: 10px;
-  background: var(--surface-soft);
-}
-
-/* ---------- 洋流列表与详情 ---------- */
+/* ---------- 洋流列表 ---------- */
 /* ---------- 海区筛选分段胶囊 ---------- */
 .basin-seg {
   display: flex;
@@ -1195,10 +1230,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  /* 21 条洋流：列表内滚动，保证下方详情区始终可达；默认「重点 8 条」恰好完整显示 */
-  max-height: 312px;
-  padding-right: 2px;
-  overflow-y: auto;
 }
 
 .cur {
@@ -1259,27 +1290,6 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-.detail {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-4);
-  border-radius: 14px;
-  background: var(--surface-soft);
-}
-
-.detail__head {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.detail__name {
-  font-size: var(--text-base);
-  font-weight: 600;
-  color: #f2f8ff;
-}
-
 .detail__line {
   display: flex;
   flex-direction: column;
@@ -1295,6 +1305,124 @@ onBeforeUnmount(() => {
   font-size: var(--text-xs);
   color: var(--color-text-soft);
   line-height: 1.7;
+}
+
+/* ---------- 右上角独立洋流详情浮卡 ---------- */
+.current-card {
+  position: absolute;
+  z-index: calc(var(--z-header) + 1);
+  top: var(--gap);
+  right: var(--gap);
+  width: 300px;
+  max-height: calc(100% - 268px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--space-4);
+  overflow-y: auto;
+}
+
+.current-card.is-dock-collapsed {
+  max-height: calc(100% - 116px);
+}
+
+.cc-head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.cc-titles {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cc-name {
+  font-size: var(--text-base);
+  font-weight: 600;
+  line-height: 1.4;
+  color: #f2f8ff;
+}
+
+.cc-alias {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--color-muted);
+}
+
+.cc-badge {
+  margin-top: 2px;
+}
+
+.cc-close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 50%;
+  background: var(--surface-soft);
+  color: var(--color-muted);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+.cc-close:hover {
+  background: var(--surface-hover);
+  color: var(--color-text);
+}
+
+.cc-close svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.cc-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.cc-hint {
+  margin-top: 2px;
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+  color: rgba(142, 164, 200, 0.66);
+}
+
+/* 浮卡进出场：180ms 轻量淡入 + 右移复位 */
+.card-pop-enter-active,
+.card-pop-leave-active {
+  transition:
+    opacity 180ms var(--ease-out),
+    transform 180ms var(--ease-out);
+}
+
+.card-pop-enter-from,
+.card-pop-leave-to {
+  opacity: 0;
+  transform: translateX(8px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card-pop-enter-active,
+  .card-pop-leave-active {
+    transition: opacity 180ms var(--ease-out);
+  }
+
+  .card-pop-enter-from,
+  .card-pop-leave-to {
+    transform: none;
+  }
 }
 
 .monsoon {
@@ -1506,6 +1634,10 @@ onBeforeUnmount(() => {
   .lab3 {
     --side-width: 340px;
   }
+
+  .current-card {
+    width: 276px;
+  }
 }
 
 @media (max-width: 980px) {
@@ -1517,6 +1649,11 @@ onBeforeUnmount(() => {
   .lab3-dock {
     left: var(--gap);
     bottom: 36px;
+  }
+
+  .current-card {
+    width: min(320px, calc(100% - var(--gap) * 2));
+    max-height: calc(100% - 236px);
   }
 }
 
