@@ -720,12 +720,12 @@ interface WindBeltSpec {
 }
 
 const GLOBAL_WIND_BELTS: readonly WindBeltSpec[] = [
-  { latStart: 30, latEnd: 7, lonSign: -1, head: 0xdafdff, tail: 0x7ceeff, speedBase: 9, speedSpread: 4 },
-  { latStart: -30, latEnd: -7, lonSign: -1, head: 0xdafdff, tail: 0x7ceeff, speedBase: 9, speedSpread: 4 },
-  { latStart: 33, latEnd: 57, lonSign: 1, head: 0xcdeeff, tail: 0x4ec8ff, speedBase: 7.5, speedSpread: 3 },
-  { latStart: -33, latEnd: -57, lonSign: 1, head: 0xcdeeff, tail: 0x4ec8ff, speedBase: 7.5, speedSpread: 3 },
-  { latStart: 88, latEnd: 62, lonSign: -1, head: 0xe9f9ff, tail: 0x9fd8ff, speedBase: 10, speedSpread: 4 },
-  { latStart: -88, latEnd: -62, lonSign: -1, head: 0xe9f9ff, tail: 0x9fd8ff, speedBase: 10, speedSpread: 4 },
+  { latStart: 30, latEnd: 7, lonSign: -1, head: 0x9ceeff, tail: 0x2ba8e0, speedBase: 9, speedSpread: 4 },
+  { latStart: -30, latEnd: -7, lonSign: -1, head: 0x9ceeff, tail: 0x2ba8e0, speedBase: 9, speedSpread: 4 },
+  { latStart: 33, latEnd: 57, lonSign: 1, head: 0x8ee2ff, tail: 0x2490d6, speedBase: 7.5, speedSpread: 3 },
+  { latStart: -33, latEnd: -57, lonSign: 1, head: 0x8ee2ff, tail: 0x2490d6, speedBase: 7.5, speedSpread: 3 },
+  { latStart: 88, latEnd: 62, lonSign: -1, head: 0xc2ebff, tail: 0x5aa6df, speedBase: 10, speedSpread: 4 },
+  { latStart: -88, latEnd: -62, lonSign: -1, head: 0xc2ebff, tail: 0x5aa6df, speedBase: 10, speedSpread: 4 },
 ]
 
 function buildWindsLayer(parent: THREE.Group, visible: boolean, mode: 'trades' | 'global'): WindsLayer {
@@ -733,7 +733,8 @@ function buildWindsLayer(parent: THREE.Group, visible: boolean, mode: 'trades' |
   // trades：北半球东北信风（自东北向西南）、南半球东南信风（自东南向西北），向赤道汇聚并向西
   const N = global ? GLOBAL_WIND_PER_BELT * GLOBAL_WIND_BELTS.length : 1300
   const K = 24
-  const DS = 0.003
+  // global 模式用更长的尾迹间距，拉出纤细流畅的青色流线
+  const DS = global ? 0.0042 : 0.003
   const lat0 = new Float32Array(N)
   const dlat = new Float32Array(N)
   const lon0 = new Float32Array(N)
@@ -770,11 +771,11 @@ function buildWindsLayer(parent: THREE.Group, visible: boolean, mode: 'trades' |
     }
     lon0[i] = Math.random() * 360 - 180
     phase[i] = Math.random()
-    bright[i] = global ? 0.42 + Math.random() * 0.32 : 0.55 + Math.random() * 0.45
+    bright[i] = global ? 0.26 + Math.random() * 0.24 : 0.55 + Math.random() * 0.45
     const headColor = new THREE.Color(head)
     const tailColor = new THREE.Color(tail)
-    const sizeBase = global ? 0.0185 : 0.022
-    const sizeSpread = global ? 0.0075 : 0.009
+    const sizeBase = global ? 0.0125 : 0.022
+    const sizeSpread = global ? 0.0055 : 0.009
     for (let k = 0; k < K; k++) {
       tmp.copy(headColor).lerp(tailColor, k / (K - 1))
       col[(i * K + k) * 3] = tmp.r

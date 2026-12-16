@@ -711,9 +711,10 @@ onBeforeUnmount(() => {
 }
 
 .lab3-title {
-  font-size: var(--text-lg);
+  font-size: 16px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .lab3-sub {

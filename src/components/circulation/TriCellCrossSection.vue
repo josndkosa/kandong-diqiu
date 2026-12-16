@@ -35,7 +35,7 @@ const R = 710
 const LOOP_TOP = 56
 const LOOP_BOTTOM = 100
 /** 地表弧线的基准高度 */
-const SURFACE_Y = 110
+const SURFACE_Y = 106
 
 const shift = computed(() => Math.min(7.5, Math.max(-7.5, props.shiftDeg)))
 
@@ -188,14 +188,17 @@ interface WindLabel {
 
 /** 近地面风带简名：位于相邻两条气压带之间 */
 const windLabels = computed<WindLabel[]>(() => {
-  const s = shift.value / 2
+  const s = shift.value
+  // 中低纬风带位于两条平移气压带之间，随整体偏移完整平移；
+  // 极地风带一端锚定在固定的 ±90° 极点，中心只移动一半
+  const half = s / 2
   return [
     { key: 'nh-trade', lat: 15 + s, text: '东北信风' },
     { key: 'nh-west', lat: 45 + s, text: '盛行西风' },
-    { key: 'nh-east', lat: 75 + s, text: '极地东风' },
+    { key: 'nh-east', lat: 75 + half, text: '极地东风' },
     { key: 'sh-trade', lat: -15 + s, text: '东南信风' },
     { key: 'sh-west', lat: -45 + s, text: '盛行西风' },
-    { key: 'sh-east', lat: -75 + s, text: '极地东风' },
+    { key: 'sh-east', lat: -75 + half, text: '极地东风' },
   ].map((item) => ({ key: item.key, x: xOf(item.lat), text: item.text }))
 })
 
@@ -290,7 +293,7 @@ const refLabelX = refX + 6
         :key="label.key"
         class="tri__wind"
         :x="label.x"
-        y="122"
+        y="124"
         text-anchor="middle"
       >
         {{ label.text }}
@@ -298,7 +301,7 @@ const refLabelX = refX + 6
     </g>
 
     <!-- 地表弧线 -->
-    <path class="tri__surface" :d="`M 24 ${SURFACE_Y} Q ${VIEW_W / 2} ${SURFACE_Y + 12} ${VIEW_W - 24} ${SURFACE_Y}`" />
+    <path class="tri__surface" :d="`M 24 ${SURFACE_Y} Q ${VIEW_W / 2} ${SURFACE_Y + 6} ${VIEW_W - 24} ${SURFACE_Y}`" />
 
     <!-- 纬度标尺 -->
     <g class="tri__ticks">
