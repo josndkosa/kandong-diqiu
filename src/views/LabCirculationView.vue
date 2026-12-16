@@ -324,9 +324,10 @@ const fitPaddingBottom = ref(0)
 function updateViewOffset(): void {
   const width = window.innerWidth
   if (width >= 1180) {
-    viewOffsetX.value = 190
+    // 地球略偏左，给右上角洋流详情浮卡多留一点呼吸空间
+    viewOffsetX.value = 150
   } else if (width >= 980) {
-    viewOffsetX.value = 170
+    viewOffsetX.value = 140
   } else {
     viewOffsetX.value = 0
   }
