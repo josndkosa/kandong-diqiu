@@ -27,6 +27,12 @@ export interface City {
 /** 洋流性质：暖流 / 寒流 */
 export type CurrentKind = 'warm' | 'cold'
 
+/** 所属海区：太平洋 / 大西洋 / 印度洋 / 南大洋 */
+export type OceanBasin = 'pacific' | 'atlantic' | 'indian' | 'southern'
+
+/** 洋流层级：primary 重点主干（发光）/ secondary 辅助洋流（低调细线） */
+export type CurrentTier = 'primary' | 'secondary'
+
 /** 洋流 */
 export interface OceanCurrent {
   /** 稳定 id */
@@ -37,6 +43,10 @@ export interface OceanCurrent {
   alias?: string
   /** 暖流 / 寒流 */
   kind: CurrentKind
+  /** 所属海区（缺省时不在海区筛选中归类） */
+  basin?: OceanBasin
+  /** 层级（缺省视为 primary）：重点主干发光显示，辅助洋流以低调细线呈现 */
+  tier?: CurrentTier
   /** 路径点，每项为 [经度, 纬度]，自上游到下游排列 */
   path: number[][]
   /** 一句话描述流向 */

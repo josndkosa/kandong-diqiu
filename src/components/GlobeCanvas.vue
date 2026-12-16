@@ -19,7 +19,7 @@ import {
   noonSolarAltitude,
 } from '@/composables/useSolar'
 import { coreCities, chinaCities, currents as currentCatalog } from '@/data'
-import type { City, CurrentKind, OceanCurrent } from '@/data/types'
+import type { City, CurrentKind, CurrentTier, OceanCurrent } from '@/data/types'
 
 const DEG = Math.PI / 180
 
@@ -317,10 +317,24 @@ const PARALLELS = [
   { lat: -66.5, name: '南极圈 · 南纬 66.5°', cls: '' },
 ] as const
 
-/** 洋流配色：暖流珊瑚红、寒流冰川蓝（全站禁用紫色） */
+/** 洋流配色：暖流珊瑚红、寒流冰川蓝（全站禁用紫色）；subdued 为辅助洋流的低饱和常态色 */
 const CURRENT_STYLES = {
-  warm: { core: 0xff5a4d, glow: 0xff3b2f, head: 0xffd2b8, tail: 0xff3b2f, hover: 0xffd2c4 },
-  cold: { core: 0x4da6ff, glow: 0x2a82e8, head: 0xc4f4ff, tail: 0x2a82e8, hover: 0xd6f4ff },
+  warm: {
+    core: 0xff5a4d,
+    glow: 0xff3b2f,
+    head: 0xffd2b8,
+    tail: 0xff3b2f,
+    hover: 0xffd2c4,
+    subdued: 0xc4705f,
+  },
+  cold: {
+    core: 0x4da6ff,
+    glow: 0x2a82e8,
+    head: 0xc4f4ff,
+    tail: 0x2a82e8,
+    hover: 0xd6f4ff,
+    subdued: 0x5f8fbf,
+  },
 } as const
 
 interface CurrentParticle {
@@ -334,6 +348,8 @@ interface CurrentLayer {
   /** 对应 currents.json 的 id */
   id: string
   kind: CurrentKind
+  /** 层级：重点主干（发光） / 辅助洋流（低调细线） */
+  tier: CurrentTier
   /** 季风洋流有两套路径（夏季 / 冬季），普通洋流为 all */
   season: 'all' | 'summer' | 'winter'
   data: OceanCurrent
@@ -579,18 +595,25 @@ function buildCurrentLayer(
   const points = path.map(([lon, lat]) => llVec(lat, lon, 1.008))
   const curve = new THREE.CatmullRomCurve3(points, closed, 'catmullrom', 0.5)
   const style = CURRENT_STYLES[data.kind]
-  const segments = closed ? 320 : 240
+  const tier: CurrentTier = data.tier ?? 'primary'
+  const primary = tier === 'primary'
+  // primary：发光主干；secondary：低调半透明细线，仅悬停/选中时提亮
+  const segments = closed ? 260 : 120
 
   const core = new THREE.Mesh(
-    new THREE.TubeGeometry(curve, segments, 0.0042, 8, closed),
-    new THREE.MeshBasicMaterial({ color: style.core }),
+    new THREE.TubeGeometry(curve, segments, primary ? 0.0038 : 0.0016, 8, closed),
+    new THREE.MeshBasicMaterial({
+      color: primary ? style.core : style.subdued,
+      transparent: !primary,
+      opacity: primary ? 1 : 0.45,
+    }),
   )
   const glow = new THREE.Mesh(
-    new THREE.TubeGeometry(curve, segments, 0.013, 8, closed),
+    new THREE.TubeGeometry(curve, segments, primary ? 0.0115 : 0.01, 8, closed),
     new THREE.MeshBasicMaterial({
       color: style.glow,
       transparent: true,
-      opacity: 0.26,
+      opacity: primary ? 0.24 : 0,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     }),
@@ -598,9 +621,9 @@ function buildCurrentLayer(
   group.add(core)
   group.add(glow)
 
-  // 沿路径流动的粒子
-  const N = closed ? 200 : 120
-  const K = 8
+  // 沿路径流动的粒子：主洋流完整、辅助洋流只留极稀疏小流点标示流向
+  const N = primary ? (closed ? 160 : 84) : 14
+  const K = primary ? 7 : 5
   const DS = 0.009
   const lut = curve.getSpacedPoints(511)
   const pos = new Float32Array(N * K * 3)
@@ -616,14 +639,16 @@ function buildCurrentLayer(
       phase: Math.random(),
       speed: 1 / (6.5 + Math.random() * 2.5),
       off: (Math.random() - 0.5) * 0.016,
-      bright: 0.6 + Math.random() * 0.4,
+      bright: primary ? 0.6 + Math.random() * 0.4 : 0.3 + Math.random() * 0.18,
     })
     for (let k = 0; k < K; k++) {
       tmp.copy(head).lerp(tail, k / (K - 1))
       col[(i * K + k) * 3] = tmp.r
       col[(i * K + k) * 3 + 1] = tmp.g
       col[(i * K + k) * 3 + 2] = tmp.b
-      size[i * K + k] = 0.019 - 0.008 * (k / (K - 1))
+      size[i * K + k] = primary
+        ? 0.019 - 0.008 * (k / (K - 1))
+        : 0.01 - 0.005 * (k / (K - 1))
     }
   }
   const geo = new THREE.BufferGeometry()
@@ -642,6 +667,7 @@ function buildCurrentLayer(
   return {
     id: data.id,
     kind: data.kind,
+    tier,
     season,
     data,
     group,
@@ -654,7 +680,7 @@ function buildCurrentLayer(
     ds: DS,
     n: N,
     closed,
-    screen: curve.getSpacedPoints(200).map((p) => ({ p: p.clone().normalize(), x: 0, y: 0, vis: false })),
+    screen: curve.getSpacedPoints(closed ? 160 : 80).map((p) => ({ p: p.clone().normalize(), x: 0, y: 0, vis: false })),
   }
 }
 
@@ -844,6 +870,8 @@ interface PressureBeltSpec {
   name: string
   /** 是否随太阳直射点南北平移（极地高压带固定） */
   shifts: boolean
+  /** 标签所在经线（缺省用 PRESSURE_LABEL_LON；极地标签错开经线避免与副极地标签叠字） */
+  labelLon?: number
 }
 
 const PRESSURE_BELTS: readonly PressureBeltSpec[] = [
@@ -852,8 +880,8 @@ const PRESSURE_BELTS: readonly PressureBeltSpec[] = [
   { key: 'sts', lat: -30, halfWidth: 8.5, type: 'high', name: '副热带高压带', shifts: true },
   { key: 'spn', lat: 60, halfWidth: 7, type: 'low', name: '副极地低压带', shifts: true },
   { key: 'sps', lat: -60, halfWidth: 7, type: 'low', name: '副极地低压带', shifts: true },
-  { key: 'pn', lat: 85, halfWidth: 5, type: 'high', name: '极地高压带', shifts: false },
-  { key: 'ps', lat: -85, halfWidth: 5, type: 'high', name: '极地高压带', shifts: false },
+  { key: 'pn', lat: 85, halfWidth: 5, type: 'high', name: '极地高压带', shifts: false, labelLon: 40 },
+  { key: 'ps', lat: -85, halfWidth: 5, type: 'high', name: '极地高压带', shifts: false, labelLon: 40 },
 ]
 
 /** 气压带标签所在经线（可见正面，便于课堂指认） */
@@ -1101,6 +1129,13 @@ interface LabelTag {
   world: boolean
   /** 仅在该风带模式下显示（信风 / 6 大风带） */
   windMode?: 'trades' | 'global'
+  /** 洋流标签对应的洋流 id（用于选中 / 悬停高亮） */
+  currentId?: string
+  /** 洋流层级：辅助洋流标签默认隐藏，仅在悬停 / 选中时显示 */
+  tier?: CurrentTier
+  /** 标签文字宽高（构建时量一次，用于气压带标签的屏幕避让） */
+  w: number
+  h: number
 }
 
 interface GlobeRuntime {
@@ -1132,7 +1167,7 @@ interface GlobeRuntime {
   /** 7 大气压带环带（随 beltShiftDeg 重建） */
   pressureGroup: THREE.Group | null
   /** 气压带标签（纬度随偏移更新） */
-  pressureTags: Array<{ lat: number; shifts: boolean; tag: LabelTag }>
+  pressureTags: Array<{ lat: number; shifts: boolean; labelLon: number; tag: LabelTag }>
   /** 风带标签（global 模式下随偏移移动的信风标签） */
   windTags: Array<{ lat: number; tag: LabelTag }>
   /** 观测纬线圈（observerLat 为 null 时不存在） */
@@ -1679,7 +1714,7 @@ function applyPressureBelts(): void {
 
   for (const item of runtime.pressureTags) {
     const shift = item.shifts ? props.beltShiftDeg : 0
-    item.tag.pos.copy(llVec(clamp(item.lat + shift, -88, 88), PRESSURE_LABEL_LON, 1))
+    item.tag.pos.copy(llVec(clamp(item.lat + shift, -88, 88), item.labelLon, 1))
   }
 }
 
@@ -1746,20 +1781,22 @@ function buildLabels(runtime: GlobeRuntime): void {
     span.textContent = text
     el.appendChild(span)
     runtime.labelsHost.appendChild(el)
-    const tag: LabelTag = { el, pos, kind, world }
+    const tag: LabelTag = { el, pos, kind, world, w: 0, h: 0 }
     runtime.tags.push(tag)
     return tag
   }
 
-  // 每条洋流一枚克制的名称标签（放在 focus 指定的最佳观测位置）
+  // 每条洋流一枚克制的名称标签（锚点优先 focus，保证交汇洋流天然错开）
   for (const current of currentCatalog) {
     const anchor = current.focus ?? midpointOfPath(current.path)
-    addTag(
-      current.kind === 'warm' ? 'red' : 'blue',
+    const tag = addTag(
+      current.kind === 'warm' ? 'current red' : 'current blue',
       current.name,
       llVec(anchor[0], anchor[1], 1),
       'current',
     )
+    tag.currentId = current.id
+    tag.tier = current.tier ?? 'primary'
   }
 
   // 信风标签只在 trades 模式出现；global 模式由气压带与剖面图承担命名，避免标签拥挤
@@ -1780,8 +1817,14 @@ function buildLabels(runtime: GlobeRuntime): void {
   // 气压带标签（纬度在 applyPressureBelts 中随偏移更新）
   runtime.pressureTags = []
   for (const belt of PRESSURE_BELTS) {
-    const tag = addTag(belt.type === 'low' ? 'belt-low' : 'belt-high', belt.name, llVec(belt.lat, PRESSURE_LABEL_LON, 1), 'pressure')
-    runtime.pressureTags.push({ lat: belt.lat, shifts: belt.shifts, tag })
+    const labelLon = belt.labelLon ?? PRESSURE_LABEL_LON
+    const tag = addTag(
+      belt.type === 'low' ? 'belt-low' : 'belt-high',
+      belt.name,
+      llVec(belt.lat, labelLon, 1),
+      'pressure',
+    )
+    runtime.pressureTags.push({ lat: belt.lat, shifts: belt.shifts, labelLon, tag })
   }
 
   // 地轴与倾角（世界坐标，不随地球自转）
@@ -1802,6 +1845,13 @@ function buildLabels(runtime: GlobeRuntime): void {
   const sunText = runtime.sunMarkerEl.lastElementChild as HTMLElement | null
   runtime.sunLabelW = sunText?.offsetWidth ?? 0
   runtime.sunLabelH = sunText?.offsetHeight ?? 0
+
+  // 量一次标签文字尺寸，供气压带标签做屏幕避让（字体为系统字体，挂载后即可读）
+  for (const tag of runtime.tags) {
+    const span = tag.el.firstElementChild as HTMLElement | null
+    tag.w = span?.offsetWidth ?? 0
+    tag.h = span?.offsetHeight ?? 0
+  }
 }
 
 /** 洋流标签的兜底锚点：路径中点 [纬度, 经度] */
@@ -1874,6 +1924,18 @@ function overlapArea(a: ScreenRect, b: ScreenRect): number {
   const w = Math.min(a.r, b.r) - Math.max(a.l, b.l)
   const h = Math.min(a.b, b.b) - Math.max(a.t, b.t)
   return w > 0 && h > 0 ? w * h : 0
+}
+
+/** 以 (x, y) 为中心的标签矩形 */
+function rectAt(x: number, y: number, w: number, h: number): ScreenRect {
+  return { l: x - w / 2, t: y - h / 2, r: x + w / 2, b: y + h / 2 }
+}
+
+/** 两个标签矩形是否实质重叠（留 2px 容差，避免贴边也算碰撞） */
+function rectsOverlap(a: ScreenRect, b: ScreenRect): boolean {
+  return (
+    Math.min(a.r, b.r) - Math.max(a.l, b.l) > 2 && Math.min(a.b, b.b) - Math.max(a.t, b.t) > 2
+  )
 }
 
 /**
@@ -1968,15 +2030,69 @@ function updateLabels(): void {
     axis: true,
   }
 
+  // 第一遍：洋流 / 风带 / 经纬网 / 地轴标签正常摆放，并收集洋流标签的屏幕矩形
+  const activeCurrentId = props.selectedCurrentId ?? localSelectedCurrentId.value
+  const hoverCurrentLayer =
+    runtime.hover.kind === 'current' ? runtime.currents[runtime.hover.index] : undefined
+  const currentRects: ScreenRect[] = []
   for (const tag of runtime.tags) {
+    if (tag.kind === 'pressure') continue
     const windModeOn = tag.windMode === undefined || tag.windMode === props.windMode
     if (!layerVisible[tag.kind] || !windModeOn) {
       placeLabel(tag.el, 0, 0, 0)
       continue
     }
     const p = project(tag.pos, tag.world)
-    const opacity = tag.kind === 'graticule' ? smooth(0.22, 0.45, p.facing) : smooth(0.03, 0.18, p.facing)
+    let opacity: number
+    if (tag.kind === 'graticule') {
+      opacity = smooth(0.22, 0.45, p.facing)
+    } else if (tag.kind === 'current') {
+      // 重点主干正面清晰显示；辅助洋流标签默认隐藏，仅悬停 / 选中该条时显示
+      const active =
+        tag.currentId === activeCurrentId || tag.currentId === hoverCurrentLayer?.id
+      opacity = tag.tier === 'secondary' && !active ? 0 : smooth(0.24, 0.44, p.facing)
+    } else {
+      opacity = smooth(0.03, 0.18, p.facing)
+    }
     placeLabel(tag.el, p.x, p.y, opacity)
+    if (tag.kind === 'current' && opacity > 0.15) {
+      currentRects.push(rectAt(p.x, p.y, tag.w || 80, tag.h || 18))
+    }
+  }
+
+  // 第二遍：气压带标签做屏幕避让（遇到洋流标签或相邻气压带标签时上下错位，避免叠字）
+  const placedPressure: ScreenRect[] = []
+  for (const tag of runtime.tags) {
+    if (tag.kind !== 'pressure') continue
+    if (!layerVisible.pressure) {
+      placeLabel(tag.el, 0, 0, 0)
+      continue
+    }
+    const p = project(tag.pos, tag.world)
+    const opacity = smooth(0.03, 0.18, p.facing)
+    if (opacity <= 0.01) {
+      placeLabel(tag.el, 0, 0, 0)
+      continue
+    }
+    const w = tag.w || 78
+    const h = tag.h || 20
+    const step = h + 6
+    let y = p.y
+    let chosen = false
+    for (const dy of [0, -step, step, -step * 2, step * 2]) {
+      const rect = rectAt(p.x, p.y + dy, w, h)
+      const hits =
+        currentRects.some((other) => rectsOverlap(rect, other)) ||
+        placedPressure.some((other) => rectsOverlap(rect, other))
+      if (!hits) {
+        y = p.y + dy
+        placedPressure.push(rect)
+        chosen = true
+        break
+      }
+    }
+    if (!chosen) placedPressure.push(rectAt(p.x, p.y, w, h))
+    placeLabel(tag.el, p.x, y, opacity)
   }
 
   if (props.showCurrent) {
@@ -2081,7 +2197,8 @@ function applyHover(hit: Hit): void {
   })
   runtime.hover = {
     kind: hit ? (hit.kind === 'city' ? 'city' : hit.kind === 'current' ? 'current' : null) : null,
-    index: cityIndex,
+    // 城市与洋流都记下各自的命中下标；纬度提示没有下标
+    index: hit && hit.kind !== 'lat' ? hit.index : -1,
   }
   runtime.canvas.classList.toggle('is-pointing', !!hit && hit.kind !== 'lat')
   applyCurrentHighlight()
@@ -2091,15 +2208,31 @@ function applyCurrentHighlight(): void {
   const runtime = rt
   if (!runtime) return
   const activeId = props.selectedCurrentId ?? localSelectedCurrentId.value
+  const hoverLayer =
+    runtime.hover.kind === 'current' ? runtime.currents[runtime.hover.index] : undefined
   runtime.currents.forEach((layer, index) => {
     const on =
       layer.id === activeId ||
       (runtime.hover.kind === 'current' && runtime.hover.index === index && props.showCurrent)
     const coreMaterial = layer.core.material as THREE.MeshBasicMaterial
     const glowMaterial = layer.glow.material as THREE.MeshBasicMaterial
-    coreMaterial.color.set(on ? CURRENT_STYLES[layer.kind].hover : CURRENT_STYLES[layer.kind].core)
-    glowMaterial.opacity = on ? 0.62 : 0.26
+    const style = CURRENT_STYLES[layer.kind]
+    if (layer.tier === 'primary') {
+      coreMaterial.color.set(on ? style.hover : style.core)
+      coreMaterial.opacity = 1
+      glowMaterial.opacity = on ? 0.62 : 0.24
+    } else {
+      coreMaterial.color.set(on ? style.hover : style.subdued)
+      coreMaterial.opacity = on ? 1 : 0.45
+      glowMaterial.opacity = on ? 0.52 : 0
+    }
   })
+  // 选中 / 悬停的洋流名称标签同步提亮
+  for (const tag of runtime.tags) {
+    if (!tag.currentId) continue
+    const on = tag.currentId === activeId || tag.currentId === hoverLayer?.id
+    tag.el.classList.toggle('is-active', on)
+  }
 }
 
 function updateHover(x: number, y: number): void {
@@ -3139,6 +3272,20 @@ defineExpose({ resetView, focusLatLon })
 .globe__labels :deep(.tag.blue span) {
   color: #c9e8ff;
   border-color: rgba(77, 166, 255, 0.55);
+}
+
+/* 洋流名称标签：21 条同屏时更紧凑克制 */
+.globe__labels :deep(.tag.current span) {
+  font-size: 11px;
+  padding: 2px 7px;
+}
+
+/* 选中 / 悬停的洋流标签保持醒目 */
+.globe__labels :deep(.tag.current.is-active span) {
+  color: #ffffff;
+  background: rgba(8, 20, 36, 0.88);
+  border-color: rgba(255, 255, 255, 0.55);
+  box-shadow: 0 0 12px rgba(95, 227, 255, 0.35);
 }
 
 /* 气压带标签：只留一层面纱底与文字，不抢地球画幅 */

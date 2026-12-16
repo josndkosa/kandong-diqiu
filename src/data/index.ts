@@ -7,7 +7,14 @@
  */
 import citiesRaw from './cities.json'
 import currentsRaw from './currents.json'
-import type { City, CityGroup, CurrentKind, OceanCurrent } from './types'
+import type {
+  City,
+  CityGroup,
+  CurrentKind,
+  CurrentTier,
+  OceanBasin,
+  OceanCurrent,
+} from './types'
 
 function toCityGroup(value: string | undefined): CityGroup | undefined {
   if (value === undefined || value === 'core' || value === 'china') return value
@@ -32,19 +39,43 @@ function toCurrentKind(value: string): CurrentKind {
   throw new Error(`currents.json 中存在非法洋流性质：${value}（只允许 warm / cold）`)
 }
 
+function toOceanBasin(value: string | undefined): OceanBasin | undefined {
+  if (
+    value === undefined ||
+    value === 'pacific' ||
+    value === 'atlantic' ||
+    value === 'indian' ||
+    value === 'southern'
+  ) {
+    return value
+  }
+  throw new Error(
+    `currents.json 中存在非法海区：${value}（只允许 pacific / atlantic / indian / southern）`,
+  )
+}
+
+/** 层级校验：缺省视为 primary（延续旧数据的发光主干表现） */
+function toCurrentTier(value: string | undefined): CurrentTier {
+  if (value === undefined || value === 'primary') return 'primary'
+  if (value === 'secondary') return 'secondary'
+  throw new Error(`currents.json 中存在非法洋流层级：${value}（只允许 primary / secondary）`)
+}
+
 function toCurrent(raw: (typeof currentsRaw.items)[number]): OceanCurrent {
-  const { kind, focus, ...rest } = raw
+  const { kind, focus, basin, tier, ...rest } = raw
   // JSON 无法表达元组类型，focus 在这里收窄成 [纬度, 经度]
   const anchor: [number, number] | null =
     Array.isArray(focus) && focus.length >= 2 ? [focus[0], focus[1]] : null
   return {
     ...rest,
     kind: toCurrentKind(kind),
+    basin: toOceanBasin(basin),
+    tier: toCurrentTier(tier),
     ...(anchor ? { focus: anchor } : {}),
   }
 }
 
-/** 洋流列表（6 条教材核准洋流，顺序即面板卡片顺序） */
+/** 洋流列表（21 条教材核准洋流，顺序即面板卡片顺序） */
 export const currents: OceanCurrent[] = currentsRaw.items.map(toCurrent)
 
 /** 按 id 找城市 */

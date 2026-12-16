@@ -91,6 +91,31 @@ const showGraticule = ref(false)
 
 /* ================= 洋流 ================= */
 
+/** 海区筛选：重点主干 / 全部 / 太平洋 / 大西洋 / 印度洋与南大洋 */
+type BasinFilter = 'primary' | 'all' | 'pacific' | 'atlantic' | 'indian-southern'
+
+const BASIN_FILTERS = [
+  { id: 'primary', label: '重点（8）' },
+  { id: 'all', label: '全部' },
+  { id: 'pacific', label: '太平洋' },
+  { id: 'atlantic', label: '大西洋' },
+  { id: 'indian-southern', label: '印度洋与南大洋' },
+] as const
+
+/** 课堂默认先看 8 条必考主干洋流 */
+const basinFilter = ref<BasinFilter>('primary')
+
+const filteredCurrents = computed<OceanCurrent[]>(() => {
+  if (basinFilter.value === 'all') return currents
+  if (basinFilter.value === 'primary') {
+    return currents.filter((current) => (current.tier ?? 'primary') === 'primary')
+  }
+  if (basinFilter.value === 'indian-southern') {
+    return currents.filter((current) => current.basin === 'indian' || current.basin === 'southern')
+  }
+  return currents.filter((current) => current.basin === basinFilter.value)
+})
+
 const selectedCurrentId = ref<string | null>(null)
 const selectedCurrent = computed<OceanCurrent | null>(() =>
   selectedCurrentId.value ? findCurrent(selectedCurrentId.value) ?? null : null,
@@ -111,6 +136,14 @@ function pickCurrent(current: OceanCurrent): void {
 }
 
 function onCurrentClick(payload: CurrentClickPayload): void {
+  // 在 3D 地球上点到辅助洋流，或点到当前筛选之外的洋流：自动切回「全部」再高亮展开
+  const secondary = payload.current.tier === 'secondary'
+  if (
+    !filteredCurrents.value.includes(payload.current) ||
+    (secondary && basinFilter.value !== 'all')
+  ) {
+    basinFilter.value = 'all'
+  }
   tab.value = 'currents'
   pickCurrent(payload.current)
 }
@@ -497,7 +530,7 @@ onBeforeUnmount(() => {
               :aria-pressed="showCurrent"
               @click="toggleCurrent"
             >
-              表层洋流（6 条）
+              表层洋流（{{ currents.length }} 条）
             </button>
           </div>
           <div class="quick quick--dense">
@@ -529,12 +562,25 @@ onBeforeUnmount(() => {
       <div v-else-if="tab === 'currents'" class="lab3-body">
         <section class="block block--tight">
           <div class="block__head">
-            <span>教材核准洋流（6 条）</span>
+            <span>教材核准洋流（{{ currents.length }} 条）</span>
             <b>{{ seasonLabel }}</b>
+          </div>
+          <div class="basin-seg" role="group" aria-label="海区筛选">
+            <button
+              v-for="item in BASIN_FILTERS"
+              :key="item.id"
+              type="button"
+              class="basin-seg__item"
+              :class="{ 'is-active': basinFilter === item.id }"
+              :aria-pressed="basinFilter === item.id"
+              @click="basinFilter = item.id"
+            >
+              {{ item.label }}
+            </button>
           </div>
           <div class="cur-list">
             <button
-              v-for="current in currents"
+              v-for="current in filteredCurrents"
               :key="current.id"
               type="button"
               class="cur"
@@ -1112,10 +1158,47 @@ onBeforeUnmount(() => {
 }
 
 /* ---------- 洋流列表与详情 ---------- */
+/* ---------- 海区筛选分段胶囊 ---------- */
+.basin-seg {
+  display: flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--surface-soft);
+}
+
+.basin-seg__item {
+  flex: 1 1 auto;
+  padding: 4px 6px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--color-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+.basin-seg__item:hover {
+  color: var(--color-text);
+}
+
+.basin-seg__item.is-active {
+  background: var(--surface-active);
+  color: var(--color-cyan);
+}
+
 .cur-list {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  /* 21 条洋流：列表内滚动，保证下方详情区始终可达；默认「重点 8 条」恰好完整显示 */
+  max-height: 312px;
+  padding-right: 2px;
+  overflow-y: auto;
 }
 
 .cur {
