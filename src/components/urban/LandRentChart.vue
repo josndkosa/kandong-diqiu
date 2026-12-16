@@ -38,7 +38,11 @@ interface Curve {
   kind: 'commercial' | 'residential' | 'industrial'
   label: string
   color: string
-  points: [number, number][]
+  /** 线性付租能力：rent(x) = intercept - slope * x */
+  intercept: number
+  slope: number
+  /** 曲线终点横坐标（km） */
+  xEnd: number
   labelDy: number
 }
 
@@ -47,54 +51,59 @@ const CURVES: readonly Curve[] = [
     kind: 'commercial',
     label: '商业',
     color: URBAN_ZONE_COLORS.commercial,
-    points: [
-      [0, 94],
-      [1, 66],
-      [2, 40],
-      [3, 16],
-      [3.6, 8],
-    ],
+    intercept: 96,
+    slope: 30,
+    xEnd: 3.2,
     labelDy: -7,
   },
   {
     kind: 'residential',
     label: '居住',
     color: URBAN_ZONE_COLORS.residential,
-    points: [
-      [0, 64],
-      [1, 52],
-      [2, 40],
-      [3, 30],
-      [4, 22],
-      [5.2, 14],
-    ],
+    intercept: 66,
+    slope: 12,
+    xEnd: 5.5,
     labelDy: -7,
   },
   {
     kind: 'industrial',
     label: '工业',
     color: URBAN_ZONE_COLORS.industrial,
-    points: [
-      [0, 32],
-      [1, 30],
-      [2, 26],
-      [3, 22],
-      [4, 18],
-      [6, 12],
-    ],
+    intercept: 34,
+    slope: 4,
+    xEnd: 6.0,
     labelDy: -7,
   },
 ]
 
-function polyline(points: [number, number][]): string {
-  return points.map(([km, rent]) => `${xOf(km)},${yOf(rent)}`).join(' ')
+function rentAt(curve: Curve, km: number): number {
+  return curve.intercept - curve.slope * km
+}
+
+function curvePoints(curve: Curve): [number, number][] {
+  return [
+    [0, curve.intercept],
+    [curve.xEnd, rentAt(curve, curve.xEnd)],
+  ]
+}
+
+function polyline(curve: Curve): string {
+  return curvePoints(curve)
+    .map(([km, rent]) => `${xOf(km)},${yOf(rent)}`)
+    .join(' ')
 }
 
 const tickXs = Array.from({ length: MAX_KM + 1 }, (_, index) => xOf(index))
 
-/** 两个付租能力交点（近似）：商业—居住约 1.6km，居住—工业约 3.3km */
-const CROSS_1 = 1.6
-const CROSS_2 = 3.3
+/** 两个精确付租能力交点：商业—居住 (5/3 km, 46)，居住—工业 (4 km, 18) */
+const CROSS_1 = (96 - 66) / (30 - 12)
+const CROSS_2 = (66 - 34) / (12 - 4)
+const RENT_1 = 96 - 30 * CROSS_1
+const RENT_2 = 66 - 12 * CROSS_2
+const CROSS_POINTS = [
+  { x: xOf(CROSS_1), y: yOf(RENT_1) },
+  { x: xOf(CROSS_2), y: yOf(RENT_2) },
+]
 
 const bands = computed(() => [
   {
@@ -153,11 +162,23 @@ function select(kind: UrbanZoneKind): void {
       </template>
     </g>
 
-    <!-- 付租能力交点虚线 -->
-    <line class="rent-intersect" :x1="xOf(CROSS_1)" :y1="TOP_Y" :x2="xOf(CROSS_1)" :y2="AXIS_Y" />
-    <line class="rent-intersect" :x1="xOf(CROSS_2)" :y1="TOP_Y" :x2="xOf(CROSS_2)" :y2="AXIS_Y" />
+    <!-- 付租能力交点虚线：严格从精确交点垂直落到横轴 -->
+    <line
+      class="rent-intersect"
+      :x1="xOf(CROSS_1)"
+      :y1="yOf(RENT_1)"
+      :x2="xOf(CROSS_1)"
+      :y2="AXIS_Y"
+    />
+    <line
+      class="rent-intersect"
+      :x1="xOf(CROSS_2)"
+      :y1="yOf(RENT_2)"
+      :x2="xOf(CROSS_2)"
+      :y2="AXIS_Y"
+    />
 
-    <!-- 三条付租能力曲线 -->
+    <!-- 三条线性付租能力曲线 -->
     <g
       v-for="curve in CURVES"
       :key="curve.kind"
@@ -168,18 +189,28 @@ function select(kind: UrbanZoneKind): void {
       <polyline
         class="rent-curve"
         :class="{ 'is-active': isActive(curve.kind) }"
-        :points="polyline(curve.points)"
+        :points="polyline(curve)"
         :stroke="curve.color"
       />
       <text
         class="rent-curve-label"
         :x="xOf(0.12)"
-        :y="yOf(curve.points[0][1]) + curve.labelDy"
+        :y="yOf(curve.intercept) + curve.labelDy"
         :fill="curve.color"
       >
         {{ curve.label }}
       </text>
     </g>
+
+    <!-- 两个精确交点高亮圆点 -->
+    <circle
+      v-for="(point, index) in CROSS_POINTS"
+      :key="index"
+      class="rent-cross-dot"
+      :cx="point.x"
+      :cy="point.y"
+      r="3.2"
+    />
 
     <!-- 底部功能区段 -->
     <g
@@ -248,6 +279,11 @@ function select(kind: UrbanZoneKind): void {
   stroke: rgba(255, 255, 255, 0.26);
   stroke-width: 1;
   stroke-dasharray: 3 4;
+}
+
+.rent-cross-dot {
+  fill: #ffffff;
+  pointer-events: none;
 }
 
 .rent-curve-group {

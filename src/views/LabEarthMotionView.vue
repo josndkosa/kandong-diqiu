@@ -12,6 +12,7 @@ import GlobeCanvas from '@/components/GlobeCanvas.vue'
 import type { CityClickPayload } from '@/components/globe/types'
 import { chinaCities, coreCities, findCity } from '@/data'
 import type { City } from '@/data/types'
+import { URBAN_CITIES } from '@/data/urbanCities'
 import { useProgress } from '@/composables/useProgress'
 import {
   DAYS_IN_YEAR,
@@ -189,6 +190,12 @@ const selectedChinaRow = computed<CityRow | null>(() => {
     localTime: solar.localTimeAt(city.lon),
     isDay: solar.isDaytimeAt(city.lat, city.lon),
   }
+})
+
+/** 当前中国城市是否已收录到城市空间实验室（支持直达卫星街道近景） */
+const selectedHasUrbanCity = computed(() => {
+  const city = selectedChinaRow.value?.city
+  return !!city && URBAN_CITIES.some((c) => c.id === city.id)
 })
 
 /* ================= 日期与节气 ================= */
@@ -753,11 +760,11 @@ onBeforeUnmount(() => {
             </p>
             <p class="china-note__highlight">{{ selectedChinaRow.city.highlight }}</p>
             <RouterLink
-              v-if="selectedChinaRow.city.id === 'handan'"
+              v-if="selectedHasUrbanCity"
               class="urban-jump"
-              to="/lab/urban?city=handan"
+              :to="`/lab/urban?city=${selectedChinaRow.city.id}`"
             >
-              进入邯郸卫星街道近景 →
+              进入{{ selectedChinaRow.city.name }}卫星街道近景 →
             </RouterLink>
           </div>
           <p v-else class="hint">点击城市胶囊：读数卡与地球同步高亮，并显示生活化看点。</p>
@@ -1437,7 +1444,7 @@ onBeforeUnmount(() => {
   line-height: 1.65;
 }
 
-/* 邯郸：直达城市空间卫星街道近景 */
+/* 城市空间：直达对应城市卫星街道近景 */
 .urban-jump {
   align-self: flex-start;
   margin-top: 2px;

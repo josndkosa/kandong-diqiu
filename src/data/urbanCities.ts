@@ -39,6 +39,8 @@ export interface UrbanZone {
   center: [number, number]
   /** 点击地标时的街道级缩放 */
   focusZoom: number
+  /** 快捷地标胶囊短名（未配置则不进入快捷直达） */
+  quickLabel?: string
   /** 区位特征 */
   locationFeature: string
   /** 地租与交通 */
@@ -65,6 +67,22 @@ export interface UrbanLineCollection {
   features: UrbanLineFeature[]
 }
 
+/** 城市盛行风向检验文案 */
+export interface UrbanWindProfile {
+  /** 气候类型短标签 */
+  climateLabel: string
+  /** 未开启风向检验时的引导文案 */
+  offHint: string
+  /** 夏季风名称 */
+  summerLabel: string
+  /** 夏季风与工业区选址解说 */
+  summerText: string
+  /** 冬季风名称 */
+  winterLabel: string
+  /** 冬季风与工业区选址解说 */
+  winterText: string
+}
+
 /** 城市 */
 export interface UrbanCity {
   id: string
@@ -77,6 +95,7 @@ export interface UrbanCity {
   maxZoom: number
   zones: UrbanZone[]
   roads: UrbanLineCollection
+  wind: UrbanWindProfile
 }
 
 /** 邯郸本地离线路网与水系（人民路、中华大街、联纺路、和平路、滏东大街、京广铁路、东环高速、滏阳河、沁河） */
@@ -105,12 +124,12 @@ const HANDAN_ROADS: UrbanLineCollection = {
       geometry: {
         type: 'LineString',
         coordinates: [
-          [114.487, 36.565],
-          [114.4868, 36.59],
-          [114.4866, 36.61],
-          [114.4864, 36.63],
-          [114.4862, 36.65],
-          [114.486, 36.666],
+          [114.4812, 36.565],
+          [114.4812, 36.59],
+          [114.4812, 36.61],
+          [114.4812, 36.63],
+          [114.4812, 36.65],
+          [114.4812, 36.666],
         ],
       },
     },
@@ -150,11 +169,11 @@ const HANDAN_ROADS: UrbanLineCollection = {
       geometry: {
         type: 'LineString',
         coordinates: [
-          [114.5115, 36.575],
-          [114.5113, 36.595],
-          [114.511, 36.615],
-          [114.5108, 36.635],
-          [114.5106, 36.645],
+          [114.5168, 36.575],
+          [114.5168, 36.595],
+          [114.5168, 36.615],
+          [114.5168, 36.635],
+          [114.5168, 36.645],
         ],
       },
     },
@@ -237,6 +256,7 @@ const HANDAN_ZONES: UrbanZone[] = [
     ],
     center: [114.4778, 36.6128],
     focusZoom: 16.2,
+    quickLabel: '邯郸道',
     locationFeature:
       '南起和平路回车巷、北至学步桥，纵贯人民路的老城历史文化街区，是邯郸老城商业与文旅复兴的核心载体。',
     rentFeature:
@@ -259,6 +279,7 @@ const HANDAN_ZONES: UrbanZone[] = [
     ],
     center: [114.489, 36.6098],
     focusZoom: 15.8,
+    quickLabel: '人民路商圈',
     locationFeature:
       '人民路与中华大街十字交汇处，新世纪、美乐城等大型商业体集中，是全市交通通达度最高的核心商圈。',
     rentFeature:
@@ -280,6 +301,7 @@ const HANDAN_ZONES: UrbanZone[] = [
     ],
     center: [114.4848, 36.6162],
     focusZoom: 16,
+    quickLabel: '丛台公园',
     locationFeature:
       '中华大街东侧、紧邻老城核心的市级综合公园，园内丛台是邯郸城市原点与历史地标。',
     rentFeature:
@@ -303,6 +325,7 @@ const HANDAN_ZONES: UrbanZone[] = [
     ],
     center: [114.5105, 36.6135],
     focusZoom: 15.4,
+    quickLabel: '龙湖·滏阳河',
     locationFeature:
       '滏阳河自南向北穿城而过，东岸龙湖公园与滨河绿带连通成网，是主城东部的生态廊道。',
     rentFeature:
@@ -391,6 +414,7 @@ const HANDAN_ZONES: UrbanZone[] = [
     ],
     center: [114.44, 36.601],
     focusZoom: 14.2,
+    quickLabel: '原邯钢转型区',
     locationFeature:
       '京广铁路以西、主城西侧的老工业区，原邯钢等重化企业曾长期紧邻城区布局。',
     rentFeature:
@@ -413,6 +437,7 @@ const HANDAN_ZONES: UrbanZone[] = [
     ],
     center: [114.586, 36.5905],
     focusZoom: 13.8,
+    quickLabel: '东郊经开区',
     locationFeature:
       '东郊外围、临近东环高速的现代产业园区，与主城之间保留卫生防护与生态缓冲空间。',
     rentFeature:
@@ -435,6 +460,7 @@ const HANDAN_ZONES: UrbanZone[] = [
     ],
     center: [114.584, 36.6525],
     focusZoom: 14.8,
+    quickLabel: '河北工程大学',
     locationFeature:
       '东北部科教片区，以河北工程大学新校区为核心，集聚高校、科研与配套居住空间。',
     rentFeature:
@@ -456,6 +482,16 @@ export const URBAN_CITIES: UrbanCity[] = [
     maxZoom: 18,
     zones: HANDAN_ZONES,
     roads: HANDAN_ROADS,
+    wind: {
+      climateLabel: '温带季风气候',
+      offHint: '开启风向检验：对比冬夏两季盛行风向下，主城与两处工业区的相对位置。',
+      summerLabel: '夏季东南风',
+      summerText:
+        '夏季盛行东南风：东郊经开区位于主城上风向（东南侧），重污染企业若布局于此易把污染物带入主城；复兴区老厂区位于下风向。',
+      winterLabel: '冬季西北风',
+      winterText:
+        '冬季盛行西北风：复兴区老厂区位于主城上风向（西北侧），污染物直接输入主城，因此必须「工业退城进园」与环保搬迁；东郊经开区位于下风向且远离主城。',
+    },
   },
 ]
 

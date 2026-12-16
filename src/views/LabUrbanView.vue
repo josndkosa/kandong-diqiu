@@ -8,7 +8,7 @@
  * - 地租曲线、盛行风向与工业区选址联动，对应高中地理必修二《城乡空间结构》。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRoute } from 'vue-router'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { Map as MapLibreMap, Marker as MapLibreMarker, setWorkerUrl } from 'maplibre-gl'
 import maplibreWorkerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?url'
 import type {
@@ -36,10 +36,29 @@ type WindMode = 'off' | 'summer' | 'winter'
 setWorkerUrl(maplibreWorkerUrl)
 
 const route = useRoute()
-const city = computed(() => {
-  const id = typeof route.query.city === 'string' ? route.query.city : ''
-  return findUrbanCity(id)
-})
+const router = useRouter()
+
+const selectedCityId = ref(
+  findUrbanCity(typeof route.query.city === 'string' ? route.query.city : '').id,
+)
+const city = computed(() => findUrbanCity(selectedCityId.value))
+
+/** 地址栏 ?city= 与当前城市双向同步（浏览器前进后退 / 从地球直达） */
+watch(
+  () => route.query.city,
+  (id) => {
+    const next = findUrbanCity(typeof id === 'string' ? id : '')
+    if (next.id !== selectedCityId.value) selectedCityId.value = next.id
+  },
+)
+
+function selectCity(id: string): void {
+  if (id === city.value.id) return
+  selectedCityId.value = id
+  if (route.query.city !== id) {
+    void router.replace({ query: { ...route.query, city: id } })
+  }
+}
 
 /* ================= 地图常量 ================= */
 
@@ -56,15 +75,7 @@ const ZONE_KINDS: UrbanZoneKind[] = [
   'education',
 ]
 
-const QUICK_ZONES = [
-  { id: 'handan-dao', label: '邯郸道' },
-  { id: 'renmin-zhonghua-cbd', label: '人民路商圈' },
-  { id: 'congtai-park', label: '丛台公园' },
-  { id: 'fuyang-longhu-green', label: '龙湖·滏阳河' },
-  { id: 'fuxing-legacy-industrial', label: '原邯钢转型区' },
-  { id: 'handan-etdz-industrial', label: '东郊经开区' },
-  { id: 'hebeu-education', label: '河北工程大学' },
-] as const
+const ROAD_LAYER_IDS = ['roads-road', 'roads-highway', 'roads-rail', 'roads-river'] as const
 
 const zoneColor = (kind: UrbanZoneKind): string => URBAN_ZONE_COLORS[kind]
 const zoneLabel = (kind: UrbanZoneKind): string => URBAN_ZONE_LABELS[kind]
@@ -112,21 +123,29 @@ const kindCounts = computed(() => {
   return counts
 })
 
+const quickZones = computed(() =>
+  city.value.zones
+    .filter((zone) => zone.quickLabel)
+    .map((zone) => ({ id: zone.id, label: zone.quickLabel as string })),
+)
+
 const windText = computed(() => {
-  if (windMode.value === 'off') {
-    return '开启风向检验：对比冬夏两季盛行风向下，主城与两处工业区的相对位置。'
-  }
-  if (windMode.value === 'summer') {
-    return '夏季盛行东南风：东郊经开区位于主城上风向（东南侧），重污染企业若布局于此易把污染物带入主城；复兴区老厂区位于下风向。'
-  }
-  return '冬季盛行西北风：复兴区老厂区位于主城上风向（西北侧），污染物直接输入主城，因此必须「工业退城进园」与环保搬迁；东郊经开区位于下风向且远离主城。'
+  const wind = city.value.wind
+  if (windMode.value === 'off') return wind.offHint
+  if (windMode.value === 'summer') return wind.summerText
+  return wind.winterText
+})
+
+const windBadge = computed(() => {
+  const wind = city.value.wind
+  return windMode.value === 'summer' ? wind.summerLabel : wind.winterLabel
 })
 
 /* ================= 地图运行时 ================= */
 
 const mapEl = ref<HTMLDivElement | null>(null)
 let map: MapLibreMap | null = null
-let markers: MapLibreMarker[] = []
+let markers: { marker: MapLibreMarker; kind: UrbanZoneKind }[] = []
 let satelliteDegraded = false
 
 const BASE_STYLE: StyleSpecification = {
@@ -217,9 +236,9 @@ function addLayers(): void {
       filter: ['==', ['get', 'kind'], 'road'],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#9cc8ff',
-        'line-width': 1.6,
-        'line-opacity': 0.34,
+        'line-color': '#b9d8ff',
+        'line-width': 1.8,
+        'line-opacity': 0.72,
       },
     },
     {
@@ -229,9 +248,9 @@ function addLayers(): void {
       filter: ['==', ['get', 'kind'], 'highway'],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#7ceeff',
-        'line-width': 2,
-        'line-opacity': 0.5,
+        'line-color': '#8ff3ff',
+        'line-width': 2.4,
+        'line-opacity': 0.8,
       },
     },
     {
@@ -240,9 +259,9 @@ function addLayers(): void {
       source: 'roads',
       filter: ['==', ['get', 'kind'], 'rail'],
       paint: {
-        'line-color': '#ffcf5a',
-        'line-width': 1.3,
-        'line-opacity': 0.5,
+        'line-color': '#ffd873',
+        'line-width': 1.5,
+        'line-opacity': 0.75,
         'line-dasharray': [2, 3],
       },
     },
@@ -253,9 +272,9 @@ function addLayers(): void {
       filter: ['==', ['get', 'kind'], 'river'],
       layout: { 'line-cap': 'round', 'line-join': 'round' },
       paint: {
-        'line-color': '#4da6ff',
-        'line-width': 2.4,
-        'line-opacity': 0.55,
+        'line-color': '#5cb4ff',
+        'line-width': 2.8,
+        'line-opacity': 0.8,
       },
     },
   ]
@@ -298,13 +317,13 @@ function buildMarkers(): void {
     const marker = new MapLibreMarker({ element: el, anchor: 'bottom' })
       .setLngLat(zone.center)
       .addTo(map)
-    markers.push(marker)
+    markers.push({ marker, kind: zone.kind })
   }
   applyLabelVisibility()
 }
 
 function clearMarkers(): void {
-  for (const marker of markers) marker.remove()
+  for (const item of markers) item.marker.remove()
   markers = []
 }
 
@@ -357,6 +376,11 @@ function bindMapEvents(): void {
 function applySatellite(): void {
   if (!map || !mapReady.value) return
   map.setLayoutProperty('satellite', 'visibility', satelliteOn.value ? 'visible' : 'none')
+  // 卫星影像开启时隐藏本地示意路网，避免叠在真实道路上重影；离线矢量时才显示
+  const roadsVisibility = satelliteOn.value ? 'none' : 'visible'
+  for (const id of ROAD_LAYER_IDS) {
+    map.setLayoutProperty(id, 'visibility', roadsVisibility)
+  }
 }
 
 function visibleKindFilter(): FilterSpecification | null {
@@ -396,8 +420,9 @@ function applyZoneStyles(): void {
 }
 
 function applyLabelVisibility(): void {
-  for (const marker of markers) {
-    marker.getElement().style.display = showLabels.value ? '' : 'none'
+  for (const item of markers) {
+    const visible = showLabels.value && kindVisible.value[item.kind]
+    item.marker.getElement().style.display = visible ? '' : 'none'
   }
 }
 
@@ -414,12 +439,50 @@ watch(satelliteOn, () => {
 watch(showZones, applyZoneStyles)
 watch(showLabels, applyLabelVisibility)
 watch(zoneOpacity, applyZoneStyles)
-watch(kindVisible, applyZoneStyles, { deep: true })
+watch(
+  kindVisible,
+  () => {
+    applyZoneStyles()
+    applyLabelVisibility()
+  },
+  { deep: true },
+)
 watch(tiltOn, () => {
   map?.easeTo({ pitch: tiltOn.value ? 35 : 0, duration: 600 })
 })
 watch(chartActiveKind, applyZoneStyles)
 watch(selectedZoneId, applyZoneStyles)
+
+function updateSourceData(id: string, data: GeoJSONSourceSpecification['data']): void {
+  if (!map) return
+  const source = map.getSource(id)
+  if (!source || !('setData' in source)) return
+  ;(source as unknown as { setData: (next: GeoJSONSourceSpecification['data']) => void }).setData(
+    data,
+  )
+}
+
+/** 切换城市：重置选中分区、刷新分区 / 路网数据与地标，并飞到新城市 */
+watch(city, () => {
+  selectedZoneId.value = null
+  chartKind.value = null
+  if (!map || !mapReady.value) {
+    zoomLevel.value = city.value.zoom
+    return
+  }
+  updateSourceData('zones', zonesGeoJson())
+  updateSourceData('roads', city.value.roads)
+  map.setMinZoom(city.value.minZoom)
+  map.setMaxZoom(city.value.maxZoom)
+  buildMarkers()
+  applyAll()
+  map.flyTo({
+    center: city.value.center,
+    zoom: city.value.zoom,
+    pitch: tiltOn.value ? 35 : 0,
+    duration: 800,
+  })
+})
 
 /* ================= 交互 ================= */
 
@@ -531,23 +594,53 @@ onBeforeUnmount(() => {
       :class="windMode === 'summer' ? 'is-summer' : 'is-winter'"
       aria-hidden="true"
     >
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none">
-        <g class="wind-arrows">
-          <path d="M82 78 L55 52" />
-          <path d="M92 58 L64 32" />
-          <path d="M70 90 L44 66" />
-          <path d="M96 86 L70 62" />
-          <path d="M60 72 L34 48" />
-          <path d="M88 44 L60 18" />
-          <polygon class="wind-head" points="0,0 6.5,2.4 6.5,-2.4" transform="translate(55 52) rotate(225)" />
-          <polygon class="wind-head" points="0,0 6.5,2.4 6.5,-2.4" transform="translate(64 32) rotate(225)" />
-          <polygon class="wind-head" points="0,0 6.5,2.4 6.5,-2.4" transform="translate(44 66) rotate(225)" />
-          <polygon class="wind-head" points="0,0 6.5,2.4 6.5,-2.4" transform="translate(70 62) rotate(225)" />
-          <polygon class="wind-head" points="0,0 6.5,2.4 6.5,-2.4" transform="translate(34 48) rotate(225)" />
-          <polygon class="wind-head" points="0,0 6.5,2.4 6.5,-2.4" transform="translate(60 18) rotate(225)" />
+      <svg viewBox="0 0 1200 720" preserveAspectRatio="xMidYMid slice">
+        <defs>
+          <marker
+            id="wind-arrow-summer"
+            viewBox="0 0 10 10"
+            refX="7.5"
+            refY="5"
+            markerWidth="6.5"
+            markerHeight="6.5"
+            orient="auto"
+          >
+            <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="rgba(124, 238, 255, 0.9)" />
+          </marker>
+          <marker
+            id="wind-arrow-winter"
+            viewBox="0 0 10 10"
+            refX="7.5"
+            refY="5"
+            markerWidth="6.5"
+            markerHeight="6.5"
+            orient="auto"
+          >
+            <path d="M1 1.5 L8.5 5 L1 8.5 Z" fill="rgba(255, 207, 90, 0.92)" />
+          </marker>
+        </defs>
+
+        <!-- 夏季东南风：由东南（右下）吹向西北（左上），虚线从起点流向终点 -->
+        <g v-if="windMode === 'summer'" class="wind-arrows">
+          <path class="wind-arrow-path" d="M1150 620 L850 320" marker-end="url(#wind-arrow-summer)" />
+          <path class="wind-arrow-path" d="M1000 620 L700 320" marker-end="url(#wind-arrow-summer)" />
+          <path class="wind-arrow-path" d="M850 620 L550 320" marker-end="url(#wind-arrow-summer)" />
+          <path class="wind-arrow-path" d="M700 620 L400 320" marker-end="url(#wind-arrow-summer)" />
+          <path class="wind-arrow-path" d="M550 620 L250 320" marker-end="url(#wind-arrow-summer)" />
+          <path class="wind-arrow-path" d="M400 620 L100 320" marker-end="url(#wind-arrow-summer)" />
+        </g>
+
+        <!-- 冬季西北风：由西北（左上）吹向东南（右下），虚线从起点流向终点 -->
+        <g v-else-if="windMode === 'winter'" class="wind-arrows">
+          <path class="wind-arrow-path" d="M50 100 L350 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M200 100 L500 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M350 100 L650 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M500 100 L800 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M650 100 L950 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M800 100 L1100 400" marker-end="url(#wind-arrow-winter)" />
         </g>
       </svg>
-      <span class="wind-badge">{{ windMode === 'summer' ? '夏季东南风' : '冬季西北风' }}</span>
+      <span class="wind-badge">{{ windBadge }}</span>
     </div>
 
     <!-- 左侧控制面板 -->
@@ -557,14 +650,16 @@ onBeforeUnmount(() => {
         <p class="urban-sub">{{ city.subtitle }}</p>
         <div class="city-row">
           <div class="city-pills">
-            <span
+            <button
               v-for="item in URBAN_CITIES"
               :key="item.id"
+              type="button"
               class="city-pill"
               :class="{ 'is-active': item.id === city.id }"
+              @click="selectCity(item.id)"
             >
               {{ item.name }}
-            </span>
+            </button>
             <span class="city-more">可扩展多城市</span>
           </div>
           <div class="city-actions">
@@ -695,7 +790,7 @@ onBeforeUnmount(() => {
             <div class="block__head"><span>快捷直达地标</span></div>
             <div class="quick">
               <button
-                v-for="item in QUICK_ZONES"
+                v-for="item in quickZones"
                 :key="item.id"
                 type="button"
                 class="chip"
@@ -724,7 +819,7 @@ onBeforeUnmount(() => {
           <section class="block">
             <div class="block__head">
               <span>盛行风向检验</span>
-              <b>温带季风气候</b>
+              <b>{{ city.wind.climateLabel }}</b>
             </div>
             <div class="seg">
               <button
@@ -741,7 +836,7 @@ onBeforeUnmount(() => {
                 :class="{ 'is-active': windMode === 'summer' }"
                 @click="setWind('summer')"
               >
-                夏季东南风
+                {{ city.wind.summerLabel }}
               </button>
               <button
                 type="button"
@@ -749,7 +844,7 @@ onBeforeUnmount(() => {
                 :class="{ 'is-active': windMode === 'winter' }"
                 @click="setWind('winter')"
               >
-                冬季西北风
+                {{ city.wind.winterLabel }}
               </button>
             </div>
             <p class="wind-text">{{ windText }}</p>
@@ -839,33 +934,25 @@ onBeforeUnmount(() => {
   display: block;
 }
 
-.wind-layer path {
+.wind-layer .wind-arrow-path {
   fill: none;
-  stroke-width: 0.55;
-  stroke-dasharray: 3 4;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-dasharray: 10 12;
   animation: wind-flow 2.2s linear infinite;
 }
 
-.wind-layer.is-summer path {
-  stroke: rgba(124, 238, 255, 0.6);
+.wind-layer.is-summer .wind-arrow-path {
+  stroke: rgba(124, 238, 255, 0.62);
 }
 
-.wind-layer.is-summer .wind-head {
-  fill: rgba(124, 238, 255, 0.8);
-}
-
-.wind-layer.is-winter path {
-  stroke: rgba(255, 207, 90, 0.6);
-  animation-direction: reverse;
-}
-
-.wind-layer.is-winter .wind-head {
-  fill: rgba(255, 207, 90, 0.85);
+.wind-layer.is-winter .wind-arrow-path {
+  stroke: rgba(255, 207, 90, 0.62);
 }
 
 @keyframes wind-flow {
   to {
-    stroke-dashoffset: -14;
+    stroke-dashoffset: -44;
   }
 }
 
@@ -884,7 +971,7 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wind-layer path {
+  .wind-layer .wind-arrow-path {
     animation: none;
   }
 }
@@ -935,10 +1022,20 @@ onBeforeUnmount(() => {
 
 .city-pill {
   padding: 3px 10px;
+  border: none;
   border-radius: var(--radius-pill);
   background: var(--surface-soft);
   color: var(--color-muted);
   font-size: var(--text-xs);
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+.city-pill:hover {
+  background: var(--surface-hover);
+  color: var(--color-text);
 }
 
 .city-pill.is-active {
@@ -1435,7 +1532,7 @@ onBeforeUnmount(() => {
   position: absolute;
   z-index: var(--z-header);
   right: var(--space-4);
-  bottom: 44px;
+  bottom: 46px;
   display: inline-flex;
   align-items: center;
   gap: 8px;
