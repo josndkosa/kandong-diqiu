@@ -1,6 +1,13 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
+import { useProgress } from '@/composables/useProgress'
+import type { LabId } from '@/composables/useProgress'
+import {
+  classroomMode,
+  initClassroomMode,
+  toggleClassroomMode,
+} from '@/composables/useClassroomMode'
 
 const route = useRoute()
 
@@ -12,6 +19,29 @@ const labs = [
   { to: '/lab/contour', index: '实验室 2', name: '等高线地形' },
   { to: '/lab/circulation', index: '实验室 3', name: '大气环流与气候' },
 ] as const
+
+/** 三间实验室的 12 个真实 stepId（与各实验室写入 localStorage 的值逐字一致） */
+const LAB_STEPS: Record<LabId, readonly string[]> = {
+  'earth-motion': ['solstice-compare', 'rotation-observe', 'obliquity-experiment', 'quiz-passed'],
+  contour: ['water-slice', 'features-explore', 'profile-draw', 'challenge-passed'],
+  circulation: ['season-shift', 'wind-current-link', 'monsoon-reverse', 'quiz-done'],
+}
+
+const { progress } = useProgress()
+
+/** 已完成的验证项总数（上限 12） */
+const totalDone = computed(() => {
+  let count = 0
+  for (const lab of Object.keys(LAB_STEPS) as LabId[]) {
+    const completed = progress.value.labs[lab].completedSteps
+    count += LAB_STEPS[lab].filter((id) => completed.includes(id)).length
+  }
+  return Math.min(12, count)
+})
+
+onMounted(() => {
+  initClassroomMode()
+})
 </script>
 
 <template>
@@ -29,6 +59,29 @@ const labs = [
           <span class="topnav__lab-index">{{ lab.index }}</span>
           <span class="topnav__lab-name">{{ lab.name }}</span>
         </RouterLink>
+
+        <span class="topnav__sep" aria-hidden="true"></span>
+
+        <RouterLink class="topnav__lab topnav__report" to="/report">
+          <span class="topnav__report-text">实验报告</span>
+          <span class="topnav__progress" :class="{ 'is-full': totalDone >= 12 }">
+            {{ totalDone }}/12
+          </span>
+        </RouterLink>
+
+        <button
+          type="button"
+          class="topnav__classroom"
+          :class="{ 'is-on': classroomMode }"
+          :aria-pressed="classroomMode"
+          @click="toggleClassroomMode"
+        >
+          <svg viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M2.3 3.3h11.4v7.1H9.5l1.9 2.5M6.5 10.4l-1.9 2.5" />
+            <path d="M5 6.6h6" />
+          </svg>
+          <span>课堂大字</span>
+        </button>
       </nav>
     </header>
 
@@ -156,9 +209,86 @@ const labs = [
   letter-spacing: 0.08em;
 }
 
+/* ---------- 分隔线 / 报告入口 / 课堂大字 ---------- */
+.topnav__sep {
+  align-self: center;
+  width: 1px;
+  height: 18px;
+  margin: 0 4px;
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.topnav__report {
+  gap: var(--space-2);
+}
+
+.topnav__progress {
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-soft);
+  color: var(--color-muted);
+  font-size: var(--text-xs);
+  line-height: 17px;
+  letter-spacing: 0.02em;
+  font-variant-numeric: tabular-nums;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+.topnav__progress.is-full {
+  background: rgba(95, 227, 255, 0.16);
+  color: var(--color-cyan);
+}
+
+.topnav__classroom {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-muted);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color var(--dur-fast) var(--ease-out),
+    background-color var(--dur-fast) var(--ease-out);
+}
+
+.topnav__classroom:hover {
+  background: var(--surface-soft);
+  color: var(--color-text);
+}
+
+.topnav__classroom.is-on {
+  background: rgba(95, 227, 255, 0.14);
+  color: var(--color-cyan);
+}
+
+.topnav__classroom svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
 @media (max-width: 900px) {
   .topnav__lab-name {
     display: none;
+  }
+
+  .topnav__classroom {
+    padding: 5px 9px;
+  }
+
+  .topnav__sep {
+    margin: 0 2px;
   }
 }
 
@@ -170,6 +300,15 @@ const labs = [
 
   .topnav__lab {
     padding: 6px 10px;
+  }
+
+  /* 窄屏按钮收紧成纯图标 */
+  .topnav__classroom {
+    padding: 6px 9px;
+  }
+
+  .topnav__classroom span {
+    display: none;
   }
 
   /* 窄屏面板贴底，声明收进面板底部内边距里，不压面板文字 */

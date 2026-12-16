@@ -200,3 +200,22 @@ button {
     width: auto;
   }
 }
+
+/* ========== 打印 / 导出 PDF：白底黑字的实验报告 ========== */
+@media print {
+  .topnav,
+  .app__note {
+    display: none !important;
+  }
+
+  html,
+  body,
+  #app,
+  .app,
+  .app__main {
+    height: auto;
+    overflow: visible;
+    background: #ffffff;
+    color: #111827;
+  }
+}

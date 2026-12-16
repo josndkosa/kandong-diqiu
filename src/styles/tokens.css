@@ -88,3 +88,20 @@
   --z-header: 3;
   --z-tip: 5;
 }
+
+/*
+ * ===== 课堂大字投屏模式 =====
+ * 克制增幅：保证 1366×768 下三个实验室 360px 面板与顶部工具条不换行、不溢出。
+ * 同步提高投影仪抗泛白对比度（次要文字更亮、面板更深）。
+ */
+html.mode-classroom {
+  --text-xs: 13.5px;
+  --text-sm: 14.5px;
+  --text-base: 17px;
+  --text-lg: 20px;
+  --text-xl: 24px;
+
+  --color-muted: #b2c7e6;
+  --color-text-soft: #eaf2ff;
+  --panel-bg: linear-gradient(180deg, rgba(10, 17, 32, 0.88), rgba(5, 9, 18, 0.93));
+}
