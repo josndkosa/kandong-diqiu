@@ -325,7 +325,7 @@ const CURRENT_STYLES = {
     head: 0xffd2b8,
     tail: 0xff3b2f,
     hover: 0xffd2c4,
-    subdued: 0xc4705f,
+    subdued: 0xf07064,
   },
   cold: {
     core: 0x4da6ff,
@@ -333,7 +333,7 @@ const CURRENT_STYLES = {
     head: 0xc4f4ff,
     tail: 0x2a82e8,
     hover: 0xd6f4ff,
-    subdued: 0x5f8fbf,
+    subdued: 0x5ab2ff,
   },
 } as const
 
@@ -601,11 +601,11 @@ function buildCurrentLayer(
   const segments = closed ? 260 : 120
 
   const core = new THREE.Mesh(
-    new THREE.TubeGeometry(curve, segments, primary ? 0.0038 : 0.0016, 8, closed),
+    new THREE.TubeGeometry(curve, segments, primary ? 0.0038 : 0.0026, 8, closed),
     new THREE.MeshBasicMaterial({
       color: primary ? style.core : style.subdued,
       transparent: !primary,
-      opacity: primary ? 1 : 0.45,
+      opacity: primary ? 1 : 0.78,
     }),
   )
   const glow = new THREE.Mesh(
@@ -613,7 +613,7 @@ function buildCurrentLayer(
     new THREE.MeshBasicMaterial({
       color: style.glow,
       transparent: true,
-      opacity: primary ? 0.24 : 0,
+      opacity: primary ? 0.24 : 0.08,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     }),
@@ -621,8 +621,8 @@ function buildCurrentLayer(
   group.add(core)
   group.add(glow)
 
-  // 沿路径流动的粒子：主洋流完整、辅助洋流只留极稀疏小流点标示流向
-  const N = primary ? (closed ? 160 : 84) : 14
+  // 沿路径流动的粒子：主洋流完整、辅助洋流以稀疏小流点标示流向
+  const N = primary ? (closed ? 160 : 84) : 28
   const K = primary ? 7 : 5
   const DS = 0.009
   const lut = curve.getSpacedPoints(511)
@@ -638,8 +638,9 @@ function buildCurrentLayer(
     parts.push({
       phase: Math.random(),
       speed: 1 / (6.5 + Math.random() * 2.5),
-      off: (Math.random() - 0.5) * 0.016,
-      bright: primary ? 0.6 + Math.random() * 0.4 : 0.3 + Math.random() * 0.18,
+      // 辅助洋流的流点紧贴线条流动，不向两侧散开
+      off: (Math.random() - 0.5) * (primary ? 0.016 : 0.006),
+      bright: primary ? 0.6 + Math.random() * 0.4 : 0.48 + Math.random() * 0.22,
     })
     for (let k = 0; k < K; k++) {
       tmp.copy(head).lerp(tail, k / (K - 1))
@@ -648,7 +649,7 @@ function buildCurrentLayer(
       col[(i * K + k) * 3 + 2] = tmp.b
       size[i * K + k] = primary
         ? 0.019 - 0.008 * (k / (K - 1))
-        : 0.01 - 0.005 * (k / (K - 1))
+        : 0.013 - 0.006 * (k / (K - 1))
     }
   }
   const geo = new THREE.BufferGeometry()
@@ -2223,8 +2224,8 @@ function applyCurrentHighlight(): void {
       glowMaterial.opacity = on ? 0.62 : 0.24
     } else {
       coreMaterial.color.set(on ? style.hover : style.subdued)
-      coreMaterial.opacity = on ? 1 : 0.45
-      glowMaterial.opacity = on ? 0.52 : 0
+      coreMaterial.opacity = on ? 1 : 0.78
+      glowMaterial.opacity = on ? 0.52 : 0.08
     }
   })
   // 选中 / 悬停的洋流名称标签同步提亮
