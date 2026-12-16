@@ -1293,18 +1293,25 @@ onBeforeUnmount(() => {
 .detail__line {
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 4px;
+}
+
+/* 从第二条起用细分隔线拉开模块呼吸感 */
+.detail__line + .detail__line {
+  padding-top: 12px;
+  border-top: 1px solid var(--divider-soft);
 }
 
 .detail__k {
-  font-size: 11px;
-  color: var(--color-muted);
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(164, 192, 232, 0.85);
 }
 
 .detail__v {
-  font-size: var(--text-xs);
-  color: var(--color-text-soft);
-  line-height: 1.7;
+  font-size: 15px;
+  line-height: 1.72;
+  color: var(--color-text);
 }
 
 /* ---------- 右上角独立洋流详情浮卡 ---------- */
@@ -1313,16 +1320,18 @@ onBeforeUnmount(() => {
   z-index: calc(var(--z-header) + 1);
   top: var(--gap);
   right: var(--gap);
-  width: 300px;
+  width: 320px;
+  min-height: min(390px, calc(100% - 268px));
   max-height: calc(100% - 268px);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: var(--space-4);
+  gap: 14px;
+  padding: 20px 22px 18px;
   overflow-y: auto;
 }
 
 .current-card.is-dock-collapsed {
+  min-height: min(390px, calc(100% - 116px));
   max-height: calc(100% - 116px);
 }
 
@@ -1338,26 +1347,30 @@ onBeforeUnmount(() => {
 }
 
 .cc-name {
-  font-size: var(--text-base);
+  font-size: 20px;
   font-weight: 600;
-  line-height: 1.4;
+  line-height: 1.3;
+  letter-spacing: 0.01em;
   color: #f2f8ff;
 }
 
 .cc-alias {
-  margin-top: 1px;
-  font-size: 11px;
+  margin-top: 3px;
+  font-size: 13px;
   color: var(--color-muted);
 }
 
 .cc-badge {
-  margin-top: 2px;
+  margin-top: 3px;
+  padding: 2px 9px;
+  font-size: 12px;
+  line-height: 18px;
 }
 
 .cc-close {
   flex: none;
-  width: 22px;
-  height: 22px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   display: inline-flex;
   align-items: center;
@@ -1378,8 +1391,8 @@ onBeforeUnmount(() => {
 }
 
 .cc-close svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
   fill: none;
   stroke: currentColor;
   stroke-width: 1.5;
@@ -1389,12 +1402,14 @@ onBeforeUnmount(() => {
 .cc-body {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 14px;
 }
 
 .cc-hint {
-  margin-top: 2px;
-  font-size: 10.5px;
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--divider-soft);
+  font-size: 12px;
   letter-spacing: 0.02em;
   color: rgba(142, 164, 200, 0.66);
 }
@@ -1428,15 +1443,15 @@ onBeforeUnmount(() => {
 .monsoon {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   margin-top: 2px;
-  padding: var(--space-2) var(--space-3);
+  padding: 12px 14px;
   border-radius: 10px;
   background: rgba(95, 227, 255, 0.06);
 }
 
 .monsoon__title {
-  font-size: var(--text-xs);
+  font-size: 13px;
   color: var(--color-cyan);
 }
 
@@ -1446,8 +1461,14 @@ onBeforeUnmount(() => {
   gap: 6px;
 }
 
+/* 季风对比按钮在展板上放大一档 */
+.monsoon .btn {
+  padding: 6px 12px;
+  font-size: 13px;
+}
+
 .monsoon__now {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--color-muted);
 }
 
@@ -1636,7 +1657,7 @@ onBeforeUnmount(() => {
   }
 
   .current-card {
-    width: 276px;
+    width: 292px;
   }
 }
 
@@ -1653,6 +1674,7 @@ onBeforeUnmount(() => {
 
   .current-card {
     width: min(320px, calc(100% - var(--gap) * 2));
+    min-height: auto;
     max-height: calc(100% - 236px);
   }
 }
