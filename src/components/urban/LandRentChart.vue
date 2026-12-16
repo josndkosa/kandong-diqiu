@@ -54,7 +54,7 @@ const CURVES: readonly Curve[] = [
     intercept: 96,
     slope: 30,
     xEnd: 3.2,
-    labelDy: -7,
+    labelDy: 12,
   },
   {
     kind: 'residential',
@@ -194,7 +194,7 @@ function select(kind: UrbanZoneKind): void {
       />
       <text
         class="rent-curve-label"
-        :x="xOf(0.12)"
+        :x="xOf(0.32)"
         :y="yOf(curve.intercept) + curve.labelDy"
         :fill="curve.color"
       >

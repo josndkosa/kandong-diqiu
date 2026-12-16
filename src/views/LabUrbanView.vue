@@ -1,9 +1,9 @@
 <script setup lang="ts">
 /**
- * 城市空间实验室（S5.5 · 邯郸市）
+ * 城市空间实验室（S6 · 多城市可扩展）
  *
- * - MapLibre 底图完全本地构造：默认叠加公开免 Key 的 Esri 卫星瓦片，
- *   下层常驻本地暗色矢量路网 / 水系；卫星不可达时静默降级为离线矢量，绝不白屏。
+ * - MapLibre 底图完全本地构造：支持高清卫星 / 标准街道 / 离线矢量三底图切换，
+ *   卫星与标准地图使用公开免 Key 的 Esri 瓦片；外网不可达时静默降级为离线矢量，绝不白屏。
  * - 功能分区为教学示意多边形（WGS-84），点击分区 / 地标胶囊弹出右侧详解卡。
  * - 地租曲线、盛行风向与工业区选址联动，对应高中地理必修二《城乡空间结构》。
  */
@@ -31,6 +31,7 @@ import type { UrbanZoneKind } from '@/data/urbanCities'
 
 type TabId = 'zones' | 'wind'
 type WindMode = 'off' | 'summer' | 'winter'
+type BasemapMode = 'satellite' | 'street' | 'vector'
 
 // 指定本地打包的 Worker 文件，避免 dev / 生产环境的 worker URL 失效
 setWorkerUrl(maplibreWorkerUrl)
@@ -62,10 +63,12 @@ function selectCity(id: string): void {
 
 /* ================= 地图常量 ================= */
 
-const ESRI_TILES =
+const ESRI_SATELLITE_TILES =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
+const ESRI_STREET_TILES =
+  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
 const MAP_ATTRIBUTION =
-  '影像来源 © Esri, Maxar, Earthstar Geographics（WGS-84）；功能分区为基于公开地理坐标整理的教学示意分区，非官方控制性详细规划。'
+  '底图来源 © Esri, Maxar, Earthstar Geographics, OpenStreetMap contributors（WGS-84）；功能分区为基于公开地理坐标整理的教学示意分区，非官方控制性详细规划。'
 
 const ZONE_KINDS: UrbanZoneKind[] = [
   'commercial',
@@ -83,7 +86,7 @@ const zoneLabel = (kind: UrbanZoneKind): string => URBAN_ZONE_LABELS[kind]
 /* ================= 面板状态 ================= */
 
 const tab = ref<TabId>('zones')
-const satelliteOn = ref(true)
+const basemap = ref<BasemapMode>('satellite')
 const tiltOn = ref(false)
 const showLabels = ref(true)
 const showZones = ref(true)
@@ -98,7 +101,7 @@ const kindVisible = ref<Record<UrbanZoneKind, boolean>>({
 const selectedZoneId = ref<string | null>(null)
 const chartKind = ref<UrbanZoneKind | null>(null)
 const windMode = ref<WindMode>('off')
-const satelliteNotice = ref(false)
+const basemapNotice = ref(false)
 const mapReady = ref(false)
 const zoomLevel = ref(city.value.zoom)
 const mapError = ref('')
@@ -146,7 +149,7 @@ const windBadge = computed(() => {
 const mapEl = ref<HTMLDivElement | null>(null)
 let map: MapLibreMap | null = null
 let markers: { marker: MapLibreMarker; kind: UrbanZoneKind }[] = []
-let satelliteDegraded = false
+let basemapDegraded = false
 
 const BASE_STYLE: StyleSpecification = {
   version: 8,
@@ -195,7 +198,7 @@ function addLayers(): void {
 
   map.addSource('satellite', {
     type: 'raster',
-    tiles: [ESRI_TILES],
+    tiles: [ESRI_SATELLITE_TILES],
     tileSize: 256,
     maxzoom: 18,
   })
@@ -203,6 +206,19 @@ function addLayers(): void {
     id: 'satellite',
     type: 'raster',
     source: 'satellite',
+    paint: { 'raster-opacity': 0.98 },
+  })
+
+  map.addSource('street', {
+    type: 'raster',
+    tiles: [ESRI_STREET_TILES],
+    tileSize: 256,
+    maxzoom: 18,
+  })
+  map.addLayer({
+    id: 'street',
+    type: 'raster',
+    source: 'street',
     paint: { 'raster-opacity': 0.98 },
   })
 
@@ -357,30 +373,37 @@ function bindMapEvents(): void {
     if (map) map.getCanvas().style.cursor = ''
   })
 
-  // 卫星瓦片加载失败：静默降级为离线暗色矢量，避免白屏与未捕获异常
+  // 外网瓦片加载失败：静默降级为离线暗色矢量，避免白屏与未捕获异常
   map.on('error', (event) => {
-    if (!satelliteOn.value || satelliteDegraded) return
+    if (basemap.value === 'vector' || basemapDegraded) return
     const sourceId = (event as { sourceId?: string }).sourceId
     const message = String(event?.error?.message ?? '')
+    const activeSource = basemap.value === 'satellite' ? 'satellite' : 'street'
     const isTileIssue =
-      sourceId === 'satellite' ||
+      sourceId === activeSource ||
       /tile|fetch|network|failed|could not|4\d\d|5\d\d/i.test(message)
     if (!isTileIssue) return
-    satelliteDegraded = true
-    satelliteOn.value = false
-    satelliteNotice.value = true
-    applySatellite()
+    basemapDegraded = true
+    basemap.value = 'vector'
+    basemapNotice.value = true
+    applyBasemap()
   })
 }
 
-function applySatellite(): void {
+function applyBasemap(): void {
   if (!map || !mapReady.value) return
-  map.setLayoutProperty('satellite', 'visibility', satelliteOn.value ? 'visible' : 'none')
-  // 卫星影像开启时隐藏本地示意路网，避免叠在真实道路上重影；离线矢量时才显示
-  const roadsVisibility = satelliteOn.value ? 'none' : 'visible'
+  const mode = basemap.value
+  map.setLayoutProperty('satellite', 'visibility', mode === 'satellite' ? 'visible' : 'none')
+  map.setLayoutProperty('street', 'visibility', mode === 'street' ? 'visible' : 'none')
+  // 仅离线矢量模式显示本地示意路网；在线卫星 / 标准地图隐藏，避免与真实道路重影
+  const roadsVisibility = mode === 'vector' ? 'visible' : 'none'
   for (const id of ROAD_LAYER_IDS) {
     map.setLayoutProperty(id, 'visibility', roadsVisibility)
   }
+  // 标准浅色街道图下加强分区边界，保证边界锐利清晰
+  const isStreet = mode === 'street'
+  map.setPaintProperty('zones-outline', 'line-width', isStreet ? 1.8 : 1.4)
+  map.setPaintProperty('zones-outline', 'line-opacity', isStreet ? 0.95 : 0.82)
 }
 
 function visibleKindFilter(): FilterSpecification | null {
@@ -427,14 +450,14 @@ function applyLabelVisibility(): void {
 }
 
 function applyAll(): void {
-  applySatellite()
+  applyBasemap()
   applyZoneStyles()
   applyLabelVisibility()
 }
 
-watch(satelliteOn, () => {
-  if (satelliteOn.value) satelliteNotice.value = false
-  applySatellite()
+watch(basemap, (mode) => {
+  if (mode !== 'vector') basemapNotice.value = false
+  applyBasemap()
 })
 watch(showZones, applyZoneStyles)
 watch(showLabels, applyLabelVisibility)
@@ -701,18 +724,26 @@ onBeforeUnmount(() => {
               <button
                 type="button"
                 class="seg__item"
-                :class="{ 'is-active': satelliteOn }"
-                @click="satelliteOn = true"
+                :class="{ 'is-active': basemap === 'satellite' }"
+                @click="basemap = 'satellite'"
               >
-                高清卫星影像
+                高清卫星
               </button>
               <button
                 type="button"
                 class="seg__item"
-                :class="{ 'is-active': !satelliteOn }"
-                @click="satelliteOn = false"
+                :class="{ 'is-active': basemap === 'street' }"
+                @click="basemap = 'street'"
               >
-                离线暗色矢量
+                标准地图
+              </button>
+              <button
+                type="button"
+                class="seg__item"
+                :class="{ 'is-active': basemap === 'vector' }"
+                @click="basemap = 'vector'"
+              >
+                离线矢量
               </button>
             </div>
             <div class="seg">
@@ -733,8 +764,8 @@ onBeforeUnmount(() => {
                 斜视 35°
               </button>
             </div>
-            <p v-if="satelliteNotice" class="satellite-note">
-              卫星影像暂不可达，已切离线矢量底图
+            <p v-if="basemapNotice" class="satellite-note">
+              外网底图暂不可达，已切离线矢量底图
             </p>
             <p v-if="mapError" class="satellite-note">{{ mapError }}</p>
           </section>
@@ -1585,9 +1616,9 @@ onBeforeUnmount(() => {
   gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(5, 9, 20, 0.78);
-  border: 1px solid rgba(150, 195, 255, 0.28);
-  color: #e9f1ff;
+  background: rgba(5, 9, 20, 0.86);
+  border: 1px solid rgba(150, 195, 255, 0.4);
+  color: #f2f8ff;
   font-family: var(--font-sans);
   font-size: 11px;
   line-height: 17px;

@@ -1616,7 +1616,7 @@ onBeforeUnmount(() => {
 }
 
 .dock-block__row--spin {
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 
 .dock-block__hint {

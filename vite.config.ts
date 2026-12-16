@@ -15,4 +15,8 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
   },
+  build: {
+    // maplibre-gl 仅在城市空间路由懒加载，单 chunk 体积较大属预期，避免无关体积警告
+    chunkSizeWarningLimit: 1200,
+  },
 })

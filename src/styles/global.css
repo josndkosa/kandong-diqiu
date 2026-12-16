@@ -61,6 +61,30 @@ button {
   color: #ffffff;
 }
 
+/* ========== 全站暗色细滚动条 ========== */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(150, 195, 255, 0.24) transparent;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: rgba(150, 195, 255, 0.22);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(150, 195, 255, 0.4);
+}
+
 /* ========== 玻璃面板工具类（方案 B：无硬边框，靠亮度阶梯与顶部柔光分层） ========== */
 .glass {
   position: relative;

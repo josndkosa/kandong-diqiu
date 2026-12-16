@@ -284,8 +284,9 @@ function drawIndexLabels(ctx: CanvasRenderingContext2D): void {
           x < view.left + view.size - EDGE &&
           y > view.top + EDGE &&
           y < view.top + view.size - EDGE
+        const inLegend = x < view.left + 190 && y > view.top + view.size - 86
         const clash = placed.some((p) => Math.abs(p.x - x) < width + 34 && Math.abs(p.y - y) < 22)
-        if (inside && !clash) {
+        if (inside && !clash && !inLegend) {
           let angle = Math.atan2(ys[k] - ys[k - 1], xs[k] - xs[k - 1])
           if (angle > Math.PI / 2 || angle < -Math.PI / 2) angle += Math.PI
           ctx.save()
