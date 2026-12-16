@@ -59,6 +59,7 @@ onMounted(() => {
           <span class="topnav__lab-index">{{ lab.index }}</span>
           <span class="topnav__lab-name">{{ lab.name }}</span>
         </RouterLink>
+        <RouterLink class="topnav__lab" to="/lab/urban">城市空间</RouterLink>
 
         <span class="topnav__sep" aria-hidden="true"></span>
 
@@ -176,7 +177,7 @@ onMounted(() => {
 .topnav__labs {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-1);
+  gap: 2px;
   margin-left: auto;
 }
 
@@ -184,7 +185,7 @@ onMounted(() => {
   display: inline-flex;
   align-items: baseline;
   gap: var(--space-2);
-  padding: 6px 12px;
+  padding: 6px 10px;
   border-radius: var(--radius-pill);
   font-size: var(--text-sm);
   color: var(--color-muted);

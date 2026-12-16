@@ -27,6 +27,12 @@ const routes: RouteRecordRaw[] = [
     meta: { title: '实验室 3 · 大气环流与气候' },
   },
   {
+    path: '/lab/urban',
+    name: 'lab-urban',
+    component: () => import('@/views/LabUrbanView.vue'),
+    meta: { title: '城市空间 · 卫星近景与功能分区' },
+  },
+  {
     path: '/report',
     name: 'report',
     component: () => import('@/views/ReportView.vue'),

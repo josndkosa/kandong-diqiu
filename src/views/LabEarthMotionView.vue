@@ -7,6 +7,7 @@
  * 所有天文量都来自 src/composables/useSolar.ts，这里只做展示与交互。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import GlobeCanvas from '@/components/GlobeCanvas.vue'
 import type { CityClickPayload } from '@/components/globe/types'
 import { chinaCities, coreCities, findCity } from '@/data'
@@ -751,6 +752,13 @@ onBeforeUnmount(() => {
               {{ formatAltitude(selectedChinaRow.altitude, selectedChinaRow.dayLength) }}
             </p>
             <p class="china-note__highlight">{{ selectedChinaRow.city.highlight }}</p>
+            <RouterLink
+              v-if="selectedChinaRow.city.id === 'handan'"
+              class="urban-jump"
+              to="/lab/urban?city=handan"
+            >
+              进入邯郸卫星街道近景 →
+            </RouterLink>
           </div>
           <p v-else class="hint">点击城市胶囊：读数卡与地球同步高亮，并显示生活化看点。</p>
         </section>
@@ -1427,6 +1435,18 @@ onBeforeUnmount(() => {
   font-size: var(--text-xs);
   color: var(--color-muted);
   line-height: 1.65;
+}
+
+/* 邯郸：直达城市空间卫星街道近景 */
+.urban-jump {
+  align-self: flex-start;
+  margin-top: 2px;
+  color: var(--color-cyan);
+  font-size: var(--text-xs);
+}
+
+.urban-jump:hover {
+  text-decoration: underline;
 }
 
 /* ---------- 验证清单 ---------- */
