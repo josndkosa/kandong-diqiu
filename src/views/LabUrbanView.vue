@@ -28,7 +28,7 @@ import {
   URBAN_ZONE_LABELS,
   findUrbanCity,
 } from '@/data/urbanCities'
-import type { UrbanZoneKind } from '@/data/urbanCities'
+import type { UrbanZoneKind, WindDir } from '@/data/urbanCities'
 
 type TabId = 'zones' | 'wind'
 type WindMode = 'off' | 'summer' | 'winter'
@@ -145,6 +145,15 @@ const windBadge = computed(() => {
   const wind = city.value.wind
   return windMode.value === 'summer' ? wind.summerLabel : wind.winterLabel
 })
+
+/** 当前应展示的风向箭头方向（随城市与夏 / 冬切换） */
+const activeWindDir = computed<WindDir | null>(() =>
+  windMode.value === 'off'
+    ? null
+    : windMode.value === 'summer'
+      ? city.value.wind.summerDir
+      : city.value.wind.winterDir,
+)
 
 /* ================= 地图运行时 ================= */
 
@@ -651,8 +660,8 @@ onBeforeUnmount(() => {
           </marker>
         </defs>
 
-        <!-- 夏季东南风：由东南（右下）吹向西北（左上），虚线从起点流向终点 -->
-        <g v-if="windMode === 'summer'" class="wind-arrows">
+        <!-- 东南风：由东南（右下）吹向西北（左上），虚线从起点流向终点 -->
+        <g v-if="activeWindDir === 'se-to-nw'" class="wind-arrows">
           <path class="wind-arrow-path" d="M1150 620 L850 320" marker-end="url(#wind-arrow-summer)" />
           <path class="wind-arrow-path" d="M1000 620 L700 320" marker-end="url(#wind-arrow-summer)" />
           <path class="wind-arrow-path" d="M850 620 L550 320" marker-end="url(#wind-arrow-summer)" />
@@ -661,14 +670,24 @@ onBeforeUnmount(() => {
           <path class="wind-arrow-path" d="M400 620 L100 320" marker-end="url(#wind-arrow-summer)" />
         </g>
 
-        <!-- 冬季西北风：由西北（左上）吹向东南（右下），虚线从起点流向终点 -->
-        <g v-else-if="windMode === 'winter'" class="wind-arrows">
+        <!-- 西北风：由西北（左上）吹向东南（右下），虚线从起点流向终点 -->
+        <g v-else-if="activeWindDir === 'nw-to-se'" class="wind-arrows">
           <path class="wind-arrow-path" d="M50 100 L350 400" marker-end="url(#wind-arrow-winter)" />
           <path class="wind-arrow-path" d="M200 100 L500 400" marker-end="url(#wind-arrow-winter)" />
           <path class="wind-arrow-path" d="M350 100 L650 400" marker-end="url(#wind-arrow-winter)" />
           <path class="wind-arrow-path" d="M500 100 L800 400" marker-end="url(#wind-arrow-winter)" />
           <path class="wind-arrow-path" d="M650 100 L950 400" marker-end="url(#wind-arrow-winter)" />
           <path class="wind-arrow-path" d="M800 100 L1100 400" marker-end="url(#wind-arrow-winter)" />
+        </g>
+
+        <!-- 东北风（成都常年 / 冬季主导风）：由东北（右上）吹向西南（左下） -->
+        <g v-else-if="activeWindDir === 'ne-to-sw'" class="wind-arrows">
+          <path class="wind-arrow-path" d="M1120 100 L820 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M970 100 L670 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M820 100 L520 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M670 100 L370 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M520 100 L220 400" marker-end="url(#wind-arrow-winter)" />
+          <path class="wind-arrow-path" d="M370 100 L70 400" marker-end="url(#wind-arrow-winter)" />
         </g>
       </svg>
       <span class="wind-badge">{{ windBadge }}</span>

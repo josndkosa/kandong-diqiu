@@ -172,7 +172,7 @@ onBeforeUnmount(() => {
       <div class="home__extra">
         <RouterLink class="extra extra--urban" to="/lab/urban">
           <span class="extra__dot" aria-hidden="true"></span>
-          <span class="extra__label">城市空间 · 邯郸卫星与功能分区</span>
+          <span class="extra__label">城市空间 · 邯郸 / 成都卫星与功能分区</span>
           <svg class="extra__arrow" viewBox="0 0 16 16" aria-hidden="true">
             <path d="M3 8h9M8.6 4.6 12 8l-3.4 3.4" />
           </svg>
@@ -476,9 +476,9 @@ onBeforeUnmount(() => {
   position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   min-width: 0;
-  padding: 9px 14px;
+  padding: 9px 12px;
   border: 1px solid rgba(255, 255, 255, 0.055);
   border-radius: var(--radius-pill);
   /* 与主卡同款黑曜石柔雾玻璃 */
@@ -501,7 +501,7 @@ onBeforeUnmount(() => {
 
 /* 左侧主推创新入口：默认带极轻青色柔边高亮 */
 .extra--urban {
-  flex: 1.35;
+  flex: 1.6;
   border-color: rgba(95, 227, 255, 0.24);
   box-shadow:
     0 10px 30px rgba(0, 0, 0, 0.38),
