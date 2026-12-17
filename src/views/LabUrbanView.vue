@@ -224,8 +224,8 @@ function addLayers(): void {
     type: 'raster',
     tiles: [ESRI_STREET_TILES],
     tileSize: 256,
-    // 最高只取 Z14：高倍时由 MapLibre 平滑放大，避免 Esri 返回 "Map data not yet available" 占位图
-    maxzoom: 14,
+    // 最高只取 Z13：高倍时由 MapLibre 平滑放大真实 Z13 路网，避免 Esri 返回 "Map data not yet available" 占位图
+    maxzoom: 13,
   })
   map.addLayer({
     id: 'street',
