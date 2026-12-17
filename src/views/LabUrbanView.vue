@@ -65,10 +65,15 @@ function selectCity(id: string): void {
 
 const ESRI_SATELLITE_TILES =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-const ESRI_STREET_TILES =
-  'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
+// CARTO Voyager @2x（基于 OpenStreetMap，WGS-84 零偏移，免 Key）；注意 XYZ 顺序为 {z}/{x}/{y}
+const CARTO_STREET_TILES = [
+  'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+  'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+  'https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+  'https://d.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
+]
 const MAP_ATTRIBUTION =
-  '底图来源 © Esri, Maxar, Earthstar Geographics, OpenStreetMap contributors（WGS-84）；功能分区为基于公开地理坐标整理的教学示意分区，非官方控制性详细规划。'
+  '底图来源 © Esri, Maxar, Earthstar Geographics, OpenStreetMap contributors, CARTO（WGS-84）；功能分区为基于公开地理坐标整理的教学示意分区，非官方控制性详细规划。'
 
 const ZONE_KINDS: UrbanZoneKind[] = [
   'commercial',
@@ -211,14 +216,15 @@ function addLayers(): void {
 
   map.addSource('street', {
     type: 'raster',
-    tiles: [ESRI_STREET_TILES],
+    tiles: CARTO_STREET_TILES,
     tileSize: 256,
-    maxzoom: 18,
+    maxzoom: 19,
   })
   map.addLayer({
     id: 'street',
     type: 'raster',
     source: 'street',
+    layout: { visibility: 'none' },
     paint: { 'raster-opacity': 0.98 },
   })
 
