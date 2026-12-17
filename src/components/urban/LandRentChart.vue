@@ -133,8 +133,13 @@ function isActive(kind: UrbanZoneKind): boolean {
   return props.activeKind === kind
 }
 
+/** 只有三条地租曲线对应的功能区才参与曲线置灰；选中绿地 / 文教区时曲线保持原样 */
+const CURVE_KINDS: readonly UrbanZoneKind[] = ['commercial', 'residential', 'industrial']
+
 function isDim(kind: UrbanZoneKind): boolean {
-  return props.activeKind !== null && props.activeKind !== kind
+  const active = props.activeKind
+  if (active === null || !CURVE_KINDS.includes(active)) return false
+  return active !== kind
 }
 
 function select(kind: UrbanZoneKind): void {

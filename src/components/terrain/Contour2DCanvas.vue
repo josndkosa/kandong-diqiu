@@ -772,6 +772,19 @@ function onPointerUp(event: PointerEvent): void {
   scheduleOverlay()
 }
 
+/** 指针被系统取消（如触控中断）：只取消拖拽状态，不提交剖面线 */
+function onPointerCancel(event: PointerEvent): void {
+  if (!dragging || event.pointerId !== dragging.id) return
+  dragging = null
+  draft = null
+  try {
+    hostRef.value?.releasePointerCapture(event.pointerId)
+  } catch {
+    /* 同上 */
+  }
+  scheduleOverlay()
+}
+
 function onPointerLeave(): void {
   if (dragging) return
   hideTip()
@@ -825,7 +838,7 @@ onBeforeUnmount(() => {
     @pointermove="onPointerMove"
     @pointerdown="onPointerDown"
     @pointerup="onPointerUp"
-    @pointercancel="onPointerUp"
+    @pointercancel="onPointerCancel"
     @pointerleave="onPointerLeave"
     @click="onClick"
   >

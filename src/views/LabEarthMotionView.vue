@@ -135,7 +135,7 @@ function toggleSpin(): void {
  * 极昼 / 极夜判定的纬度容差（度）。
  * 教材把极圈取整为 66.5°，而模型的黄赤交角取 23.44°（对应极圈 66.56°），
  * 严格按公式 66.5°N 夏至是 23 小时 26 分。容差 0.1° 让“拉到 66.5°N 夏至就是极昼”
- * 与教材口径一致；观测纬度滑杆步长 0.5°，因此只有 66.5° 这一个取值受影响。
+ * 与教材口径一致；观测纬度滑杆步长 0.1°，因此只有 66.5° 这一个取值受影响。
  */
 const POLAR_TOLERANCE_DEG = 0.1
 
@@ -212,6 +212,8 @@ function isNear(target: number): boolean {
 }
 
 function onDoyInput(event: Event): void {
+  // 手动拖动日期滑杆时先暂停公转播放，避免与手动输入打架
+  if (playingYear.value) playingYear.value = false
   doyFloat.value = Number((event.target as HTMLInputElement).value)
 }
 
@@ -221,6 +223,7 @@ function jumpTo(target: number): void {
 }
 
 function resetNoon(): void {
+  if (playingSpin.value) playingSpin.value = false
   beijingHour.value = 12
 }
 
@@ -617,7 +620,7 @@ onBeforeUnmount(() => {
             type="range"
             min="-90"
             max="90"
-            step="0.5"
+            step="0.1"
             :value="observerLat"
             aria-label="观测纬度"
             @input="onObserverInput"

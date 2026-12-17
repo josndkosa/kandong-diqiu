@@ -324,7 +324,8 @@ function buildMarkers(): void {
     const dot = document.createElement('span')
     dot.className = 'uz-label__dot'
     const text = document.createElement('span')
-    text.textContent = zone.name
+    // 地图地标胶囊优先用短名，窄屏下不切边；右侧详情卡仍显示完整全称
+    text.textContent = zone.quickLabel ?? zone.name
     el.append(dot, text)
     el.addEventListener('click', (event) => {
       event.stopPropagation()
@@ -351,7 +352,8 @@ function bindMapEvents(): void {
   })
 
   map.on('click', (event) => {
-    if (!map || !map.isStyleLoaded()) return
+    // 只要样式加载完成且分区图层已建好即可点击，不等外网瓦片加载完
+    if (!map || !mapReady.value || !map.getLayer('zones-fill')) return
     let hits: MapGeoJSONFeature[] = []
     try {
       hits = map.queryRenderedFeatures(event.point, { layers: ['zones-fill'] })
@@ -373,16 +375,12 @@ function bindMapEvents(): void {
     if (map) map.getCanvas().style.cursor = ''
   })
 
-  // 外网瓦片加载失败：静默降级为离线暗色矢量，避免白屏与未捕获异常
+  // 外网瓦片加载失败：仅当前在线底图源报错时静默降级为离线矢量，避免误判非瓦片错误
   map.on('error', (event) => {
     if (basemap.value === 'vector' || basemapDegraded) return
     const sourceId = (event as { sourceId?: string }).sourceId
-    const message = String(event?.error?.message ?? '')
     const activeSource = basemap.value === 'satellite' ? 'satellite' : 'street'
-    const isTileIssue =
-      sourceId === activeSource ||
-      /tile|fetch|network|failed|could not|4\d\d|5\d\d/i.test(message)
-    if (!isTileIssue) return
+    if (sourceId !== activeSource) return
     basemapDegraded = true
     basemap.value = 'vector'
     basemapNotice.value = true
@@ -456,6 +454,7 @@ function applyAll(): void {
 }
 
 watch(basemap, (mode) => {
+  basemapDegraded = false
   if (mode !== 'vector') basemapNotice.value = false
   applyBasemap()
 })
@@ -552,6 +551,8 @@ function toggleKind(kind: UrbanZoneKind): void {
 }
 
 function onSelectKind(kind: UrbanZoneKind): void {
+  // 关闭分区详情卡，确保地租图点选能立即主导地图高亮
+  selectedZoneId.value = null
   chartKind.value = chartKind.value === kind ? null : kind
 }
 
@@ -683,7 +684,6 @@ onBeforeUnmount(() => {
             >
               {{ item.name }}
             </button>
-            <span class="city-more">可扩展多城市</span>
           </div>
           <div class="city-actions">
             <button type="button" class="mini-btn" @click="showCity">全城视角</button>
@@ -716,6 +716,8 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="urban-body">
+        <p v-if="mapError" class="satellite-note">{{ mapError }}</p>
+
         <!-- Tab 1：功能分区 -->
         <template v-if="tab === 'zones'">
           <section class="block block--tight">
@@ -767,7 +769,6 @@ onBeforeUnmount(() => {
             <p v-if="basemapNotice" class="satellite-note">
               外网底图暂不可达，已切离线矢量底图
             </p>
-            <p v-if="mapError" class="satellite-note">{{ mapError }}</p>
           </section>
 
           <section class="block">
@@ -1072,11 +1073,6 @@ onBeforeUnmount(() => {
 .city-pill.is-active {
   background: rgba(95, 227, 255, 0.16);
   color: var(--color-cyan);
-}
-
-.city-more {
-  font-size: 10.5px;
-  color: rgba(142, 164, 200, 0.6);
 }
 
 .city-actions {

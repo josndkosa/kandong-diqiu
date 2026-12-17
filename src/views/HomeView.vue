@@ -115,7 +115,7 @@ onBeforeUnmount(() => {
     </div>
     <div class="home__shade" aria-hidden="true"></div>
 
-    <main class="home__content">
+    <section class="home__content">
       <header class="home__head">
         <h1 class="home__title">看懂地球</h1>
         <p class="home__subtitle">高中地理互动实验室</p>
@@ -146,7 +146,7 @@ onBeforeUnmount(() => {
       </nav>
 
       <footer class="home__foot">教学示意模型，非真实气象数据</footer>
-    </main>
+    </section>
   </div>
 </template>
 

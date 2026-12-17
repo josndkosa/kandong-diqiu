@@ -287,9 +287,13 @@ function isChallengePassed(id: Challenge['id']): boolean {
   return id === 'camp' ? campPassed.value : damPassed.value
 }
 
-/** 露营点落在山谷汇水线时，3D 山谷线红色闪烁警示 */
+/** 露营点落在山谷汇水线时，3D 山谷线红色闪烁警示（离开挑战模式立即停止） */
 const alertValley = computed(
-  () => challengeIndex.value === 0 && campResult.value?.verdict === 'danger' && campResult.value.inValley,
+  () =>
+    mode.value === 'challenge' &&
+    challengeIndex.value === 0 &&
+    campResult.value?.verdict === 'danger' &&
+    campResult.value.inValley,
 )
 
 function onPick(point: UV): void {
@@ -1033,7 +1037,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 238px;
   padding: 8px var(--space-4) 10px;
-  overflow: hidden;
+  overflow-y: auto;
 }
 
 .lab2__info.is-collapsed {

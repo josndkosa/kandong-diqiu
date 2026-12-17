@@ -126,6 +126,8 @@ export function dateFromDayOfYear(doy: number): Date {
  * 公式来源见文件头第 2 条：cos H₀ = -tan φ · tan δ，T = 2H₀ / 15°。
  */
 export function dayLengthHours(latDeg: number, declDeg: number, polarToleranceDeg = 0): number {
+  // 太阳直射赤道（二分日 / 黄赤交角 0°）：晨昏线过南北极点，全球严格昼夜平分 12 小时
+  if (Math.abs(declDeg) < 1e-6) return 12
   const cosH = -Math.tan(latDeg * DEG) * Math.tan(declDeg * DEG)
   if (cosH <= -1) return 24 // 极昼
   if (cosH >= 1) return 0 // 极夜

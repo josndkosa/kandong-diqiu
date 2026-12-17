@@ -45,6 +45,7 @@ function sy(elevation: number): number {
 
 function linePath(from: number, to: number): string {
   const samples = props.profile.samples
+  if (samples.length === 0) return ''
   const first = Math.max(0, from)
   const last = Math.min(samples.length - 1, to)
   let d = ''
@@ -63,12 +64,31 @@ const areaPath = computed(
 /** 最高点在 samples 中的下标 */
 const peakIndex = computed(() => {
   const samples = props.profile.samples
+  if (samples.length === 0) return 0
   let best = 0
   for (let i = 1; i < samples.length; i++) {
     if (samples[i].elevation > samples[best].elevation) best = i
   }
   return best
 })
+
+/** 0..peakIndex 与 peakIndex..end 两段的平均坡度（度） */
+const segmentSlopes = computed(() => {
+  const samples = props.profile.samples
+  if (samples.length === 0) return { before: 0, after: 0 }
+  const index = peakIndex.value
+  let beforeSum = 0
+  for (let i = 0; i <= index; i++) beforeSum += samples[i].slopeDeg
+  let afterSum = 0
+  for (let i = index; i < samples.length; i++) afterSum += samples[i].slopeDeg
+  return {
+    before: beforeSum / (index + 1),
+    after: afterSum / (samples.length - index),
+  }
+})
+
+/** 起点一侧是否更陡：更陡的一侧用红色，更缓的一侧用青色（反向手绘也不会颠倒） */
+const beforeIsSteeper = computed(() => segmentSlopes.value.before >= segmentSlopes.value.after)
 
 const steepPath = computed(() => (props.split ? linePath(0, peakIndex.value) : ''))
 const gentlePath = computed(() =>
@@ -99,8 +119,17 @@ const waterY = computed(() => {
   return sy(props.waterLevel)
 })
 
-const steepTextX = computed(() => sx(peak.value.distance / 2))
-const gentleTextX = computed(() => sx((peak.value.distance + domain.value.length) / 2))
+/** 分段均值文字距图幅左右边界的安全留白（像素），防止越界裁切 */
+const TEXT_PAD = 44
+
+function clampTextX(x: number): number {
+  return Math.min(width.value - M.right - TEXT_PAD, Math.max(M.left + TEXT_PAD, x))
+}
+
+const steepTextX = computed(() => clampTextX(sx((peak.value?.distance ?? 0) / 2)))
+const gentleTextX = computed(() =>
+  clampTextX(sx(((peak.value?.distance ?? 0) + domain.value.length) / 2)),
+)
 
 /* ---- 悬停读数 ---- */
 const hoverIndex = ref<number | null>(null)
@@ -166,6 +195,7 @@ onBeforeUnmount(() => {
       aria-label="海拔剖面图"
       @pointermove="onPointerMove"
       @pointerleave="onPointerLeave"
+      @pointercancel="onPointerLeave"
     >
       <defs>
         <linearGradient id="pchart-fill" x1="0" y1="0" x2="0" y2="1">
@@ -196,12 +226,30 @@ onBeforeUnmount(() => {
       <!-- 曲线与填充 -->
       <path :d="areaPath" fill="url(#pchart-fill)" />
       <path :d="wholePath" class="pchart__line" />
-      <template v-if="split">
-        <path :d="steepPath" class="pchart__line pchart__line--steep" />
-        <path :d="gentlePath" class="pchart__line pchart__line--gentle" />
+      <template v-if="split && peak">
+        <path
+          :d="steepPath"
+          class="pchart__line"
+          :class="beforeIsSteeper ? 'pchart__line--steep' : 'pchart__line--gentle'"
+        />
+        <path
+          :d="gentlePath"
+          class="pchart__line"
+          :class="beforeIsSteeper ? 'pchart__line--gentle' : 'pchart__line--steep'"
+        />
         <line :x1="sx(peak.distance)" :x2="sx(peak.distance)" :y1="M.top" :y2="height - M.bottom" class="pchart__split" />
-        <text :x="steepTextX" :y="13" class="pchart__seg pchart__seg--steep">{{ steepLabel }}</text>
-        <text :x="gentleTextX" :y="13" class="pchart__seg pchart__seg--gentle">{{ gentleLabel }}</text>
+        <text
+          :x="steepTextX"
+          :y="13"
+          class="pchart__seg"
+          :class="beforeIsSteeper ? 'pchart__seg--steep' : 'pchart__seg--gentle'"
+        >{{ steepLabel }}</text>
+        <text
+          :x="gentleTextX"
+          :y="13"
+          class="pchart__seg"
+          :class="beforeIsSteeper ? 'pchart__seg--gentle' : 'pchart__seg--steep'"
+        >{{ gentleLabel }}</text>
       </template>
 
       <!-- 水位线 -->
@@ -211,14 +259,16 @@ onBeforeUnmount(() => {
       </template>
 
       <!-- 最高点与端点 -->
-      <circle :cx="sx(peak.distance)" :cy="sy(peak.elevation)" r="3.6" class="pchart__peak" />
-      <text
-        :x="Math.min(width - M.right - 34, Math.max(M.left + 34, sx(peak.distance)))"
-        :y="Math.max(26, sy(peak.elevation) - 10)"
-        class="pchart__peak-text"
-      >
-        最高 {{ Math.round(peak.elevation) }} m
-      </text>
+      <template v-if="peak">
+        <circle :cx="sx(peak.distance)" :cy="sy(peak.elevation)" r="3.6" class="pchart__peak" />
+        <text
+          :x="Math.min(width - M.right - 34, Math.max(M.left + 34, sx(peak.distance)))"
+          :y="Math.max(26, sy(peak.elevation) - 10)"
+          class="pchart__peak-text"
+        >
+          最高 {{ Math.round(peak.elevation) }} m
+        </text>
+      </template>
       <text :x="M.left + 2" :y="height - M.bottom - 5" class="pchart__end">A</text>
       <text :x="width - M.right - 2" :y="height - M.bottom - 5" class="pchart__end pchart__end--b">B</text>
 

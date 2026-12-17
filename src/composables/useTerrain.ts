@@ -462,6 +462,27 @@ export function sampleProfile(p1: UV, p2: UV, steps = 120): TerrainProfile {
   const du = p2.u - p1.u
   const dv = p2.v - p1.v
   const length = Math.hypot(du, dv) * HALF_SIZE_M
+  if (length < 1e-6) {
+    // 起终点重合：返回坡度为 0 的安全样本，避免 0 / 0 产生 NaN
+    const elevation = elevationAt(p1.u, p1.v)
+    const sample: ProfileSample = { distance: 0, elevation, u: p1.u, v: p1.v, slopeDeg: 0 }
+    return {
+      from: { u: p1.u, v: p1.v },
+      to: { u: p2.u, v: p2.v },
+      length: 0,
+      samples: [sample],
+      startElevation: elevation,
+      endElevation: elevation,
+      maxElevation: elevation,
+      maxPoint: sample,
+      minElevation: elevation,
+      minPoint: sample,
+      avgSlopeDeg: 0,
+      maxSlopeDeg: 0,
+      avgSlopePercent: 0,
+      maxSlopePercent: 0,
+    }
+  }
   const elevations: number[] = []
   const samples: ProfileSample[] = []
   for (let i = 0; i <= steps; i++) {
@@ -571,6 +592,8 @@ export interface ContourExtraction {
 export function extractContours(level: number, gridSize: number = DEFAULT_GRID): ContourExtraction {
   const n = gridSize
   const row = n + 1
+  // 纵向网格边每行有 n + 1 条，用 stride 编号避免行末与下一行行首边 ID 碰撞
+  const stride = n + 1
   const values = getElevationGrid(n)
   const step = 2 / n
   const segments: number[] = []
@@ -614,7 +637,7 @@ export function extractContours(level: number, gridSize: number = DEFAULT_GRID):
       if (has[1]) {
         px[1] = x0 + step
         py[1] = y0 + ((level - b) / (c - b)) * step
-        pe[1] = 2 * (j * n + i + 1) + 1
+        pe[1] = 2 * (j * stride + i + 1) + 1
       }
       if (has[2]) {
         px[2] = x0 + ((level - d) / (c - d)) * step
@@ -624,7 +647,7 @@ export function extractContours(level: number, gridSize: number = DEFAULT_GRID):
       if (has[3]) {
         px[3] = x0
         py[3] = y0 + ((level - a) / (d - a)) * step
-        pe[3] = 2 * (j * n + i) + 1
+        pe[3] = 2 * (j * stride + i) + 1
       }
 
       if (!has[0] && !has[1] && !has[2] && !has[3]) continue
@@ -684,7 +707,12 @@ export function stitchContours(extraction: ContourExtraction): ContourPolyline[]
   const used = new Uint8Array(count)
   const polylines: ContourPolyline[] = []
 
-  const grow = (points: number[], fromEdge: number, forward: boolean): boolean => {
+  const grow = (
+    points: number[],
+    fromEdge: number,
+    targetEdge: number,
+    forward: boolean,
+  ): boolean => {
     let edge = fromEdge
     for (;;) {
       const list = byEdge.get(edge)
@@ -704,7 +732,7 @@ export function stitchContours(extraction: ContourExtraction): ContourPolyline[]
       const y = segments[next * 4 + (first ? 3 : 1)]
       if (forward) points.push(x, y)
       else points.unshift(x, y)
-      if (otherEdge === fromEdge) return true
+      if (otherEdge === targetEdge) return true
       edge = otherEdge
     }
   }
@@ -713,8 +741,8 @@ export function stitchContours(extraction: ContourExtraction): ContourPolyline[]
     if (used[s]) continue
     used[s] = 1
     const points = [segments[s * 4], segments[s * 4 + 1], segments[s * 4 + 2], segments[s * 4 + 3]]
-    const closedForward = grow(points, edgeIds[s * 2 + 1], true)
-    if (!closedForward) grow(points, edgeIds[s * 2], false)
+    const closedForward = grow(points, edgeIds[s * 2 + 1], edgeIds[s * 2], true)
+    if (!closedForward) grow(points, edgeIds[s * 2], edgeIds[s * 2 + 1], false)
     let length = 0
     for (let k = 2; k < points.length; k += 2) {
       length += Math.hypot(points[k] - points[k - 2], points[k + 1] - points[k - 1]) * HALF_SIZE_M
@@ -999,17 +1027,18 @@ export interface SiteMark {
   label: string
 }
 
-/** 汇水线判定：谷线附近被切掉的深度（米），或地形位置指数达到阈值 */
+/** 汇水线判定：仅以真实沟谷刻蚀深度为准（米），避免误杀山坡 */
 const VALLEY_CARVE_LIMIT = 15
-const VALLEY_RELIEF_LIMIT = 8
-/** 坡度小于该值视为平坦点（山顶、鞍部），不按汇水线处理 */
+/** 坡度小于该值视为平坦点（山顶、鞍部） */
 const FLAT_SPOT_DEG = 3
 /** 露营安全阈值 */
 const CAMP_STEEP_DEG = 28
 const CAMP_SAFE_SLOPE_DEG = 15
-const CAMP_SAFE_RELIEF = 5
+const CAMP_SAFE_RELIEF = 10
 const CAMP_SAFE_ELEVATION = 300
 const SADDLE_RADIUS = 130
+/** 山顶雷击 / 风害提示半径（米） */
+const PEAK_CAUTION_RADIUS = 115
 /** 坝址判定半径（米） */
 const DAM_PASS_RADIUS = 80
 const DAM_NEAR_RADIUS = 200
@@ -1024,12 +1053,11 @@ function siteBase(u: number, v: number): Omit<SiteEvaluation, 'verdict' | 'title
   const carve = valleyCarveAt(u, v)
   const relief = reliefAt(u, v)
   const slopeDeg = slopeAt(u, v).degrees
-  const flat = slopeDeg < FLAT_SPOT_DEG
   return {
     elevation: elevationAt(u, v),
     slopeDeg,
     relief,
-    inValley: carve >= VALLEY_CARVE_LIMIT || (!flat && relief >= VALLEY_RELIEF_LIMIT),
+    inValley: carve >= VALLEY_CARVE_LIMIT,
   }
 }
 
@@ -1058,6 +1086,17 @@ export function evaluateCampSite(u: number, v: number): SiteEvaluation {
       verdict: 'danger',
       title: '危险：这里是口袋形洼地',
       reason: '洼地三面高、出口窄，暴雨后水往这里汇，容易积水被淹。',
+    }
+  }
+  const nearPeak =
+    distanceM({ u, v }, MAIN_PEAK_POINT) <= PEAK_CAUTION_RADIUS ||
+    distanceM({ u, v }, SECOND_PEAK_POINT) <= PEAK_CAUTION_RADIUS
+  if (nearPeak && base.relief <= -20) {
+    return {
+      ...base,
+      verdict: 'caution',
+      title: '不建议扎营：山顶风大易遭雷击',
+      reason: '这里是山顶附近，地势孤立突出、风力大，雷雨天易遭雷击，应避开山顶与孤立高地。',
     }
   }
   const nearSaddle = distanceM({ u, v }, SADDLE_POINT) <= SADDLE_RADIUS

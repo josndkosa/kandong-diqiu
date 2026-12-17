@@ -242,4 +242,10 @@ button {
     background: #ffffff;
     color: #111827;
   }
+
+  /* 压过页面 scoped 样式中固定的全屏高度，保证多页报告完整打印 */
+  .app {
+    height: auto !important;
+    overflow: visible !important;
+  }
 }

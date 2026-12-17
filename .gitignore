@@ -12,3 +12,6 @@ dist-ssr
 # 本地工具与验收截图（不入库）
 .trae-html-share-packages/
 .screenshots/
+
+# 私密会话记录（含 Session ID，严禁入库）
+证据链记录.md

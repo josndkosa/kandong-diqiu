@@ -73,12 +73,19 @@ function isNear(target: number): boolean {
   return Math.abs(doy.value - target) <= 1
 }
 
+/** 风带与洋流双开状态下的任意交互观察，都视为达成“因果观察” */
+function markWindCurrentIfBothOn(): void {
+  if (showWinds.value && showCurrent.value) markStep('wind-current-link')
+}
+
 function jumpTo(target: number): void {
   doyFloat.value = target
+  markWindCurrentIfBothOn()
 }
 
 function onDoyInput(event: Event): void {
   doyFloat.value = Number((event.target as HTMLInputElement).value)
+  markWindCurrentIfBothOn()
 }
 
 /* ================= 图层 ================= */
@@ -137,6 +144,7 @@ function selectCurrent(current: OceanCurrent): void {
 
 /** 列表内点击：再次点击已选中的洋流取消选中并关闭右侧浮卡 */
 function pickCurrent(current: OceanCurrent): void {
+  markWindCurrentIfBothOn()
   if (selectedCurrentId.value === current.id) {
     selectedCurrentId.value = null
     return
@@ -436,7 +444,7 @@ onBeforeUnmount(() => {
             <button
               type="button"
               class="chip"
-              :class="{ 'is-active': isNear(80) }"
+              :class="{ 'is-active': isNear(80) || isNear(266) }"
               @click="jumpTo(80)"
             >
               春分 / 秋分

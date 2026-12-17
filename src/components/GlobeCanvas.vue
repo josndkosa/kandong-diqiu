@@ -714,7 +714,9 @@ function updateCurrentLayer(layer: CurrentLayer, time: number): void {
       posArr[j * 3] = _curA.x
       posArr[j * 3 + 1] = _curA.y
       posArr[j * 3 + 2] = _curA.z
-      alphaArr[j] = part.bright * Math.min(1, sk / 0.05) * Math.min(1, (1 - sk) / 0.08) * (1 - k / K)
+      // 闭合环流（西风漂流）首尾相接，跳过 0..1 淡出衰减，消除 ±180° 接缝暗区
+      const fade = layer.closed ? 1 : Math.min(1, sk / 0.05) * Math.min(1, (1 - sk) / 0.08)
+      alphaArr[j] = part.bright * fade * (1 - k / K)
     }
   }
   pos.needsUpdate = true
@@ -2443,8 +2445,9 @@ function frame(now: number): void {
     }
   }
 
-  if (!runtime.hero) updateLabels()
+  // 先渲染刷新相机矩阵（matrixWorldInverse），再投影标签，消除拖拽时标签滞后 1 帧
   runtime.renderer.render(runtime.scene, runtime.camera)
+  if (!runtime.hero) updateLabels()
   rafId = requestAnimationFrame(frame)
 }
 
@@ -2479,8 +2482,12 @@ function disposeObject(root: THREE.Object3D): void {
   })
 }
 
-/** 释放一个运行时持有的全部 GPU / DOM 资源（幂等） */
-function teardown(runtime: GlobeRuntime): void {
+/**
+ * 释放一个运行时持有的全部 GPU / DOM 资源（幂等）。
+ * 仅在组件真正卸载时传 loseContext = true 强行释放 WebGL 上下文；
+ * 重试 / 加载失败分支传 false，保留复用的 <canvas> 上下文以便再次初始化。
+ */
+function teardown(runtime: GlobeRuntime, loseContext = false): void {
   if (runtime.disposed) return
   runtime.disposed = true
   for (const cleanup of runtime.cleanups) cleanup()
@@ -2494,10 +2501,10 @@ function teardown(runtime: GlobeRuntime): void {
   disposeObject(runtime.scene)
   runtime.scene.clear()
   runtime.renderer.dispose()
-  runtime.renderer.forceContextLoss()
+  if (loseContext) runtime.renderer.forceContextLoss()
 }
 
-function disposeGlobe(): void {
+function disposeGlobe(loseContext = false): void {
   if (rafId) {
     cancelAnimationFrame(rafId)
     rafId = 0
@@ -2505,7 +2512,7 @@ function disposeGlobe(): void {
   drag = null
   const runtime = rt
   rt = null
-  if (runtime) teardown(runtime)
+  if (runtime) teardown(runtime, loseContext)
 }
 
 /* ================= 启动 ================= */
@@ -2644,9 +2651,12 @@ async function boot(): Promise<void> {
     )
   } catch {
     if (!alive || rt !== runtime) {
-      teardown(runtime)
+      teardown(runtime, false)
       return
     }
+    // 加载失败：释放已创建的 GL / 监听资源，但不强杀 canvas 上下文，保证「重试」可恢复
+    teardown(runtime, false)
+    rt = null
     status.value = 'error'
     errorTitle.value = '地球贴图加载失败'
     errorDetail.value = `已依次尝试以下 ${DAY_TEXTURE_SOURCES.length} 个贴图源均未成功，无法显示真实大陆轮廓。请检查网络后重试：\n${DAY_TEXTURE_SOURCES.join('\n')}`
@@ -2823,7 +2833,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   alive = false
-  disposeGlobe()
+  disposeGlobe(true)
 })
 
 watch(

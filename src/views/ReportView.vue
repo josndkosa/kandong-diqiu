@@ -908,6 +908,14 @@ function confirmReset(): void {
     stroke: #111827 !important;
   }
 
+  .lab-progress,
+  .lab-progress__fill,
+  .status,
+  .lab-rules {
+    print-color-adjust: exact;
+    -webkit-print-color-adjust: exact;
+  }
+
   .lab-progress {
     background: #e5e7eb !important;
   }
