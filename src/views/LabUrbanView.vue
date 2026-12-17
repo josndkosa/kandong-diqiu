@@ -3,7 +3,8 @@
  * 城市空间实验室（S6 · 多城市可扩展）
  *
  * - MapLibre 底图完全本地构造：支持高清卫星 / 标准街道 / 离线矢量三底图切换，
- *   卫星与标准地图使用公开免 Key 的 Esri 瓦片；外网不可达时静默降级为离线矢量，绝不白屏。
+ *   卫星用 Esri 影像、标准地图用按需加载的 OpenFreeMap 矢量街道（均免 Key）；
+ *   外网不可达时静默降级为离线矢量，绝不白屏。
  * - 功能分区为教学示意多边形（WGS-84），点击分区 / 地标胶囊弹出右侧详解卡。
  * - 地租曲线、盛行风向与工业区选址联动，对应高中地理必修二《城乡空间结构》。
  */
@@ -65,15 +66,11 @@ function selectCity(id: string): void {
 
 const ESRI_SATELLITE_TILES =
   'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'
-// CARTO Voyager @2x（基于 OpenStreetMap，WGS-84 零偏移，免 Key）；注意 XYZ 顺序为 {z}/{x}/{y}
-const CARTO_STREET_TILES = [
-  'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-  'https://b.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-  'https://c.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-  'https://d.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}@2x.png',
-]
+// OpenFreeMap 矢量街道底图：免 Key、无水印、WGS-84，含建筑轮廓与中文路名，Z18 仍保持矢量锐利
+const OPENFREEMAP_SOURCE_URL = 'https://tiles.openfreemap.org/planet'
+const OPENFREEMAP_GLYPHS = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf'
 const MAP_ATTRIBUTION =
-  '底图来源 © Esri, Maxar, Earthstar Geographics, OpenStreetMap contributors, CARTO（WGS-84）；功能分区为基于公开地理坐标整理的教学示意分区，非官方控制性详细规划。'
+  '底图来源 © Esri, Maxar, Earthstar Geographics, OpenFreeMap, OpenStreetMap contributors（WGS-84）；功能分区为基于公开地理坐标整理的教学示意分区，非官方控制性详细规划。'
 
 const ZONE_KINDS: UrbanZoneKind[] = [
   'commercial',
@@ -84,6 +81,26 @@ const ZONE_KINDS: UrbanZoneKind[] = [
 ]
 
 const ROAD_LAYER_IDS = ['roads-road', 'roads-highway', 'roads-rail', 'roads-river'] as const
+
+/** OpenFreeMap 矢量街道图层（从下到上顺序）：全部插入到 zones-fill 之下 */
+const STREET_LAYER_IDS = [
+  'ofm-landuse',
+  'ofm-park',
+  'ofm-landcover',
+  'ofm-water',
+  'ofm-waterway',
+  'ofm-building',
+  'ofm-rail',
+  'ofm-road-casing',
+  'ofm-road-minor',
+  'ofm-road-secondary',
+  'ofm-road-primary',
+  'ofm-road-motorway',
+  'ofm-road-label',
+  'ofm-water-label',
+  'ofm-poi-label',
+  'ofm-place-label',
+] as const
 
 const zoneColor = (kind: UrbanZoneKind): string => URBAN_ZONE_COLORS[kind]
 const zoneLabel = (kind: UrbanZoneKind): string => URBAN_ZONE_LABELS[kind]
@@ -158,6 +175,7 @@ let basemapDegraded = false
 
 const BASE_STYLE: StyleSpecification = {
   version: 8,
+  glyphs: OPENFREEMAP_GLYPHS,
   sources: {},
   layers: [
     {
@@ -166,6 +184,270 @@ const BASE_STYLE: StyleSpecification = {
       paint: { 'background-color': '#050914' },
     },
   ],
+}
+
+/** 中文优先的地名表达式：有 name:zh 用中文，否则退回 name */
+const OFM_TEXT_FIELD = [
+  'coalesce',
+  ['get', 'name:zh'],
+  ['get', 'name'],
+] as unknown as ExpressionSpecification
+
+const OFM_FONT = ['Noto Sans Regular']
+const OFM_TEXT_HALO = {
+  'text-halo-color': '#ffffff',
+  'text-halo-width': 1.5,
+} as const
+
+let streetLayersReady = false
+
+/** 按需懒加载 OpenFreeMap 矢量底图：仅首次切到「标准地图」时创建，避免默认模式请求外网矢量瓦片与字体 */
+function ensureStreetLayers(): void {
+  if (!map || streetLayersReady || map.getSource('openfreemap')) return
+  if (!map.getLayer('zones-fill')) return
+
+  map.addSource('openfreemap', { type: 'vector', url: OPENFREEMAP_SOURCE_URL })
+
+  const layers: LayerSpecification[] = [
+    // 1. 土地利用底色：住宅 / 商业 / 工业
+    {
+      id: 'ofm-landuse',
+      type: 'fill',
+      source: 'openfreemap',
+      'source-layer': 'landuse',
+      paint: {
+        'fill-color': [
+          'match',
+          ['get', 'class'],
+          'residential',
+          '#ebe7df',
+          'commercial',
+          '#f0e7da',
+          'industrial',
+          '#e2e5ea',
+          '#ebe7df',
+        ],
+        'fill-opacity': 0.9,
+      },
+    },
+    // 2. 公园绿地与林地 / 草地
+    {
+      id: 'ofm-park',
+      type: 'fill',
+      source: 'openfreemap',
+      'source-layer': 'park',
+      paint: { 'fill-color': '#cde6be', 'fill-opacity': 0.9 },
+    },
+    {
+      id: 'ofm-landcover',
+      type: 'fill',
+      source: 'openfreemap',
+      'source-layer': 'landcover',
+      filter: ['in', ['get', 'class'], ['literal', ['wood', 'grass']]],
+      paint: { 'fill-color': '#cde6be', 'fill-opacity': 0.75 },
+    },
+    // 3. 河湖水面与河道线
+    {
+      id: 'ofm-water',
+      type: 'fill',
+      source: 'openfreemap',
+      'source-layer': 'water',
+      paint: { 'fill-color': '#a6d4f7' },
+    },
+    {
+      id: 'ofm-waterway',
+      type: 'line',
+      source: 'openfreemap',
+      'source-layer': 'waterway',
+      paint: {
+        'line-color': '#8cc4f0',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 16, 4],
+      },
+    },
+    // 4. 建筑轮廓（放大到街区级才出现）
+    {
+      id: 'ofm-building',
+      type: 'fill',
+      source: 'openfreemap',
+      'source-layer': 'building',
+      minzoom: 13.5,
+      paint: {
+        'fill-color': '#dcd7cc',
+        'fill-outline-color': '#c7c0b3',
+      },
+    },
+    // 5. 铁路
+    {
+      id: 'ofm-rail',
+      type: 'line',
+      source: 'openfreemap',
+      'source-layer': 'transportation',
+      filter: ['==', ['get', 'class'], 'rail'],
+      paint: {
+        'line-color': '#8b95a5',
+        'line-width': 1.4,
+        'line-dasharray': [3, 3],
+      },
+    },
+    // 6. 道路分级：主干道浅灰描边 → 支路 → 次干道 → 主干道 → 高速
+    {
+      id: 'ofm-road-casing',
+      type: 'line',
+      source: 'openfreemap',
+      'source-layer': 'transportation',
+      filter: [
+        'in',
+        ['get', 'class'],
+        ['literal', ['secondary', 'tertiary', 'primary', 'trunk', 'motorway']],
+      ],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#cfc8ba',
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          10,
+          3.4,
+          13,
+          5.6,
+          15,
+          8,
+          17,
+          10,
+          19,
+          11.4,
+        ],
+      },
+    },
+    {
+      id: 'ofm-road-minor',
+      type: 'line',
+      source: 'openfreemap',
+      'source-layer': 'transportation',
+      minzoom: 13,
+      filter: [
+        'in',
+        ['get', 'class'],
+        ['literal', ['minor', 'service', 'track', 'path']],
+      ],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#ffffff',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 13, 0.8, 15, 1.6, 17, 2.8, 19, 4],
+      },
+    },
+    {
+      id: 'ofm-road-secondary',
+      type: 'line',
+      source: 'openfreemap',
+      'source-layer': 'transportation',
+      filter: ['in', ['get', 'class'], ['literal', ['secondary', 'tertiary']]],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#ffffff',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.2, 13, 2.4, 15, 4, 17, 5.8, 19, 7],
+      },
+    },
+    {
+      id: 'ofm-road-primary',
+      type: 'line',
+      source: 'openfreemap',
+      'source-layer': 'transportation',
+      filter: ['in', ['get', 'class'], ['literal', ['primary', 'trunk']]],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#fce08b',
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.5, 13, 3, 15, 5, 17, 7, 19, 8.5],
+      },
+    },
+    {
+      id: 'ofm-road-motorway',
+      type: 'line',
+      source: 'openfreemap',
+      'source-layer': 'transportation',
+      filter: ['==', ['get', 'class'], 'motorway'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#f6be5a',
+        'line-width': [
+          'interpolate',
+          ['linear'],
+          ['zoom'],
+          10,
+          2,
+          13,
+          4,
+          15,
+          6.2,
+          17,
+          8.2,
+          19,
+          9.5,
+        ],
+      },
+    },
+    // 7. 中文标注：道路 / 水系 / POI / 地名
+    {
+      id: 'ofm-road-label',
+      type: 'symbol',
+      source: 'openfreemap',
+      'source-layer': 'transportation_name',
+      minzoom: 12.5,
+      layout: {
+        'symbol-placement': 'line',
+        'text-field': OFM_TEXT_FIELD,
+        'text-font': OFM_FONT,
+        'text-size': 11.5,
+        ...OFM_TEXT_HALO,
+      },
+      paint: { 'text-color': '#334155' },
+    },
+    {
+      id: 'ofm-water-label',
+      type: 'symbol',
+      source: 'openfreemap',
+      'source-layer': 'water_name',
+      minzoom: 12,
+      layout: {
+        'text-field': OFM_TEXT_FIELD,
+        'text-font': OFM_FONT,
+        'text-size': 11.5,
+        ...OFM_TEXT_HALO,
+      },
+      paint: { 'text-color': '#2563eb' },
+    },
+    {
+      id: 'ofm-poi-label',
+      type: 'symbol',
+      source: 'openfreemap',
+      'source-layer': 'poi',
+      minzoom: 14.5,
+      layout: {
+        'text-field': OFM_TEXT_FIELD,
+        'text-font': OFM_FONT,
+        'text-size': 11,
+        ...OFM_TEXT_HALO,
+      },
+      paint: { 'text-color': '#475569' },
+    },
+    {
+      id: 'ofm-place-label',
+      type: 'symbol',
+      source: 'openfreemap',
+      'source-layer': 'place',
+      layout: {
+        'text-field': OFM_TEXT_FIELD,
+        'text-font': OFM_FONT,
+        'text-size': 12.5,
+        ...OFM_TEXT_HALO,
+      },
+      paint: { 'text-color': '#1e293b' },
+    },
+  ]
+  // 按从下到上顺序逐一插到 zones-fill 之前，保证彩色功能分区盖在路网与建筑上方
+  for (const layer of layers) map.addLayer(layer, 'zones-fill')
+  streetLayersReady = true
 }
 
 const ZONE_COLOR_EXPR: ExpressionSpecification = [
@@ -211,20 +493,6 @@ function addLayers(): void {
     id: 'satellite',
     type: 'raster',
     source: 'satellite',
-    paint: { 'raster-opacity': 0.98 },
-  })
-
-  map.addSource('street', {
-    type: 'raster',
-    tiles: CARTO_STREET_TILES,
-    tileSize: 256,
-    maxzoom: 19,
-  })
-  map.addLayer({
-    id: 'street',
-    type: 'raster',
-    source: 'street',
-    layout: { visibility: 'none' },
     paint: { 'raster-opacity': 0.98 },
   })
 
@@ -385,7 +653,7 @@ function bindMapEvents(): void {
   map.on('error', (event) => {
     if (basemap.value === 'vector' || basemapDegraded) return
     const sourceId = (event as { sourceId?: string }).sourceId
-    const activeSource = basemap.value === 'satellite' ? 'satellite' : 'street'
+    const activeSource = basemap.value === 'satellite' ? 'satellite' : 'openfreemap'
     if (sourceId !== activeSource) return
     basemapDegraded = true
     basemap.value = 'vector'
@@ -397,12 +665,19 @@ function bindMapEvents(): void {
 function applyBasemap(): void {
   if (!map || !mapReady.value) return
   const mode = basemap.value
+  if (mode === 'street') ensureStreetLayers()
+  // 标准街道图用浅暖灰底；高清卫星与离线矢量保持深空底
+  map.setPaintProperty('backdrop', 'background-color', mode === 'street' ? '#f2efe9' : '#050914')
   map.setLayoutProperty('satellite', 'visibility', mode === 'satellite' ? 'visible' : 'none')
-  map.setLayoutProperty('street', 'visibility', mode === 'street' ? 'visible' : 'none')
   // 仅离线矢量模式显示本地示意路网；在线卫星 / 标准地图隐藏，避免与真实道路重影
   const roadsVisibility = mode === 'vector' ? 'visible' : 'none'
   for (const id of ROAD_LAYER_IDS) {
     map.setLayoutProperty(id, 'visibility', roadsVisibility)
+  }
+  // 按需懒加载的 OpenFreeMap 矢量图层：仅「标准地图」模式显示
+  const streetVisibility = mode === 'street' ? 'visible' : 'none'
+  for (const id of STREET_LAYER_IDS) {
+    if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', streetVisibility)
   }
   // 标准浅色街道图下加强分区边界，保证边界锐利清晰
   const isStreet = mode === 'street'
