@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterLink } from 'vue-router'
 import GlobeCanvas from '@/components/GlobeCanvas.vue'
+import { useProgress } from '@/composables/useProgress'
+import type { LabId } from '@/composables/useProgress'
 
 interface LabEntry {
   /** 序号文案 */
@@ -18,21 +20,42 @@ const labs: LabEntry[] = [
     title: '地球运动',
     to: '/lab/earth-motion',
     verify:
-      '拖动日期走完一年，验证太阳直射点为什么会在南北回归线之间往返，以及北京夏至昼长为什么会接近 15 小时、冬至只剩 9 小时出头。',
+      '拖动日期与自转开关，验证昼长与太阳高度角变化；试切「假如黄赤交角变成 0°/45°」，看四季与极昼如何改写。',
   },
   {
     index: '实验室 2',
     title: '等高线地形',
     to: '/lab/contour',
-    verify: '把等高线叠到地形上，验证“等高线越密坡越陡、越疏坡越缓”这条判读规则到底从哪里来。',
+    verify:
+      '升降水位切开 3D 写实沙盘，看懂 2D 等高线成因；挑战暴雨露营与水库建坝选址，实景避开山谷山洪红线。',
   },
   {
     index: '实验室 3',
     title: '大气环流与气候',
     to: '/lab/circulation',
-    verify: '转动地球查看气压带、风带与洋流，验证信风和暖流怎样把热量从低纬输送到高纬。',
+    verify:
+      '随季节拖动 7 大气压带与 6 大风带，验证地中海夏干冬雨、21 条教材洋流与北印度洋「夏顺冬逆」。',
   },
 ]
+
+/* ================= 首页报告入口进度（与报告页 12 项真实 stepId 一致） ================= */
+
+const LAB_STEP_IDS: Record<LabId, readonly string[]> = {
+  'earth-motion': ['solstice-compare', 'rotation-observe', 'obliquity-experiment', 'quiz-passed'],
+  contour: ['water-slice', 'features-explore', 'profile-draw', 'challenge-passed'],
+  circulation: ['season-shift', 'wind-current-link', 'monsoon-reverse', 'quiz-done'],
+}
+
+const { progress } = useProgress()
+
+const totalDone = computed(() => {
+  let sum = 0
+  for (const labId of Object.keys(LAB_STEP_IDS) as LabId[]) {
+    const done = progress.value.labs[labId].completedSteps
+    sum += LAB_STEP_IDS[labId].filter((stepId) => done.includes(stepId)).length
+  }
+  return sum
+})
 
 /** 首页地球使用今天的真实日期，晨昏线按今天计算 */
 const today = new Date()
@@ -145,6 +168,24 @@ onBeforeUnmount(() => {
         </RouterLink>
       </nav>
 
+      <!-- 首屏直达栏：城市空间（创新亮点）+ 实验报告（学习闭环） -->
+      <div class="home__extra">
+        <RouterLink class="extra extra--urban" to="/lab/urban">
+          <span class="extra__dot" aria-hidden="true"></span>
+          <span class="extra__label">城市空间 · 邯郸卫星与功能分区</span>
+          <svg class="extra__arrow" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 8h9M8.6 4.6 12 8l-3.4 3.4" />
+          </svg>
+        </RouterLink>
+        <RouterLink class="extra extra--report" to="/report">
+          <span class="extra__label">实验报告</span>
+          <span class="extra__badge">{{ totalDone }}/12</span>
+          <svg class="extra__arrow" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M3 8h9M8.6 4.6 12 8l-3.4 3.4" />
+          </svg>
+        </RouterLink>
+      </div>
+
       <footer class="home__foot">教学示意模型，非真实气象数据</footer>
     </section>
   </div>
@@ -188,9 +229,9 @@ onBeforeUnmount(() => {
   bottom: 0;
   display: flex;
   flex-direction: column;
-  gap: clamp(18px, 3.6vh, 36px);
+  gap: clamp(14px, 2.2vh, 26px);
   width: min(520px, 34vw);
-  padding: clamp(20px, 5vh, 56px) 0;
+  padding: clamp(16px, 3.4vh, 40px) 0;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: none;
@@ -222,7 +263,7 @@ onBeforeUnmount(() => {
 }
 
 .home__title {
-  font-size: clamp(48px, 7.2vw, 104px);
+  font-size: clamp(44px, 6.4vw, 92px);
   font-weight: 700;
   line-height: 1.08;
   letter-spacing: 0.06em;
@@ -230,7 +271,7 @@ onBeforeUnmount(() => {
 }
 
 .home__subtitle {
-  margin-top: var(--space-3);
+  margin-top: var(--space-2);
   font-size: clamp(18px, 1.9vw, 26px);
   letter-spacing: 0.32em;
   color: var(--color-cyan);
@@ -238,7 +279,7 @@ onBeforeUnmount(() => {
 }
 
 .home__lead {
-  margin-top: var(--space-4);
+  margin-top: 10px;
   font-size: clamp(15px, 1.25vw, 18px);
   letter-spacing: 0.04em;
   color: var(--color-text-soft);
@@ -261,7 +302,7 @@ onBeforeUnmount(() => {
   --my: 50%;
   position: relative;
   display: block;
-  padding: 16px 20px;
+  padding: 14px 18px;
   border: 1px solid rgba(255, 255, 255, 0.055);
   border-radius: var(--radius-lg);
   /* 黑曜石柔雾底：压住卡片背后的亮星，同时保持通透 */
@@ -425,6 +466,125 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+/* ---------- 首屏直达栏：城市空间 + 实验报告 ---------- */
+.home__extra {
+  display: flex;
+  gap: 10px;
+}
+
+.extra {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 9px 14px;
+  border: 1px solid rgba(255, 255, 255, 0.055);
+  border-radius: var(--radius-pill);
+  /* 与主卡同款黑曜石柔雾玻璃 */
+  background-color: rgba(6, 12, 26, 0.5);
+  background-image: linear-gradient(180deg, rgba(14, 22, 40, 0.56), rgba(7, 12, 24, 0.64));
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(18px) saturate(140%);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.38);
+  color: var(--color-text-soft);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  white-space: nowrap;
+  animation: home-rise 0.4s var(--ease-out) 0.34s backwards;
+  transition:
+    border-color var(--dur-normal) var(--ease-out),
+    background-color var(--dur-normal) var(--ease-out),
+    box-shadow var(--dur-normal) var(--ease-out),
+    color var(--dur-normal) var(--ease-out);
+}
+
+/* 左侧主推创新入口：默认带极轻青色柔边高亮 */
+.extra--urban {
+  flex: 1.35;
+  border-color: rgba(95, 227, 255, 0.24);
+  box-shadow:
+    0 10px 30px rgba(0, 0, 0, 0.38),
+    0 0 0 1px rgba(95, 227, 255, 0.06);
+}
+
+/* 右侧学习闭环入口：实验报告 + 实时进度徽标 */
+.extra--report {
+  flex: 0.9;
+}
+
+.extra:hover,
+.extra:focus-visible {
+  border-color: rgba(95, 227, 255, 0.45);
+  background-color: rgba(18, 33, 56, 0.55);
+  color: var(--color-text);
+  box-shadow:
+    0 14px 34px rgba(0, 0, 0, 0.5),
+    0 0 22px rgba(95, 227, 255, 0.12);
+}
+
+.extra__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-cyan);
+  box-shadow: 0 0 8px rgba(95, 227, 255, 0.9);
+  animation: extra-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes extra-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.85);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.15);
+  }
+}
+
+.extra__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.extra__badge {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid rgba(95, 227, 255, 0.28);
+  border-radius: var(--radius-pill);
+  background: var(--color-cyan-soft);
+  color: var(--color-cyan);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.extra__arrow {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-left: auto;
+  fill: none;
+  stroke: var(--color-muted);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition:
+    transform var(--dur-fast) var(--ease-out),
+    stroke var(--dur-fast) var(--ease-out);
+}
+
+.extra:hover .extra__arrow,
+.extra:focus-visible .extra__arrow {
+  transform: translateX(3px);
+  stroke: var(--color-cyan);
+}
+
 .home__foot {
   font-size: var(--text-xs);
   letter-spacing: 0.08em;
@@ -436,12 +596,17 @@ onBeforeUnmount(() => {
   .home__title,
   .home__subtitle,
   .home__lead,
-  .entry {
+  .entry,
+  .extra {
     animation: none;
   }
 
   .entry::before {
     transition: none;
+  }
+
+  .extra__dot {
+    animation: none;
   }
 }
 
@@ -522,6 +687,16 @@ onBeforeUnmount(() => {
   .entry__verify {
     font-size: 12px;
     line-height: 1.6;
+  }
+}
+
+@media (max-width: 720px) {
+  .home__extra {
+    flex-direction: column;
+  }
+
+  .extra {
+    flex: none;
   }
 }
 </style>
