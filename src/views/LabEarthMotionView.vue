@@ -6,13 +6,18 @@
  * 验证与小测），底部一条悬浮玻璃控制条（公转与自转两个独立模块），右上角是图层微开关。
  * 所有天文量都来自 src/composables/useSolar.ts，这里只做展示与交互。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink } from 'vue-router'
 import GlobeCanvas from '@/components/GlobeCanvas.vue'
 import type { CityClickPayload } from '@/components/globe/types'
-import { chinaCities, coreCities, findCity } from '@/data'
+import { chinaCities, cities, coreCities, findCity } from '@/data'
 import type { City } from '@/data/types'
 import { URBAN_CITIES } from '@/data/urbanCities'
+
+/** 俯视高清卫星近景浮层：按需异步加载，maplibre-gl 不进入首屏包 */
+const SatelliteDiveOverlay = defineAsyncComponent(
+  () => import('@/components/globe/SatelliteDiveOverlay.vue'),
+)
 import { useProgress } from '@/composables/useProgress'
 import {
   DAYS_IN_YEAR,
@@ -274,6 +279,69 @@ function resetView(): void {
   globeRef.value?.resetView()
 }
 
+/* ================= 俯冲卫星近景联动 ================= */
+
+/** 相机贴近地表时由 GlobeCanvas 上报的当前中心（用于防误触提示） */
+const nearSurface = ref<{ near: boolean; lat: number; lon: number }>({
+  near: false,
+  lat: 0,
+  lon: 0,
+})
+/** 正在浏览的俯视卫星近景目标点；null 表示仍处于 3D 太空地球视图 */
+const diveTarget = ref<{ lat: number; lon: number } | null>(null)
+
+function onZoomNear(payload: { near: boolean; lat: number; lon: number }): void {
+  nearSurface.value = payload
+}
+
+function enterSatelliteDive(payload: { lat: number; lon: number }): void {
+  if (diveTarget.value) return
+  // 自动暂停公转与自转播放，避免淡出后台仍在变化
+  if (playingSpin.value) playingSpin.value = false
+  if (playingYear.value) playingYear.value = false
+  diveTarget.value = { lat: payload.lat, lon: payload.lon }
+}
+
+function exitSatelliteDive(payload: { lat: number; lon: number }): void {
+  diveTarget.value = null
+  globeRef.value?.pullBackFromDive(payload.lat, payload.lon)
+}
+
+function formatDiveCoord(lat: number, lon: number): string {
+  const latDir = lat >= 0 ? 'N' : 'S'
+  const lonDir = lon >= 0 ? 'E' : 'W'
+  return `${Math.abs(lat).toFixed(2)}°${latDir} · ${Math.abs(lon).toFixed(2)}°${lonDir}`
+}
+
+function distanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
+  const toRad = Math.PI / 180
+  const dLat = (lat2 - lat1) * toRad
+  const dLon = (lon2 - lon1) * toRad
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) * Math.sin(dLon / 2) ** 2
+  return 2 * 6371 * Math.asin(Math.min(1, Math.sqrt(a)))
+}
+
+const nearSurfaceCoord = computed(() =>
+  formatDiveCoord(nearSurface.value.lat, nearSurface.value.lon),
+)
+
+/** 贴近地表提示胶囊附带的就近城市名（<= 60 km） */
+const nearSurfaceCity = computed(() => {
+  if (!nearSurface.value.near) return ''
+  let bestName = ''
+  let bestDist = Infinity
+  for (const city of cities) {
+    const dist = distanceKm(nearSurface.value.lat, nearSurface.value.lon, city.lat, city.lon)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestName = city.name
+    }
+  }
+  return bestDist <= 60 ? `${bestName}附近` : ''
+})
+
 /* ================= 课堂先猜后揭晓 ================= */
 
 const guessMode = ref(false)
@@ -471,8 +539,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="lab-page lab1">
-    <div class="lab-globe">
+  <div class="lab-page lab1" :class="{ 'is-diving': !!diveTarget }">
+    <div class="lab-globe" :class="{ 'is-diving': !!diveTarget }">
       <GlobeCanvas
         ref="globeRef"
         :date="date"
@@ -487,11 +555,33 @@ onBeforeUnmount(() => {
         :view-offset-x="viewOffsetX"
         :view-offset-y="viewOffsetY"
         :fit-padding-bottom="fitPaddingBottom"
+        :enable-satellite-dive="true"
         @city-click="onCityClick"
         @select-clear="onSelectClear"
         @drag-start="onDragStart"
+        @zoom-near="onZoomNear"
+        @satellite-dive="enterSatelliteDive"
       />
     </div>
+
+    <!-- 贴近地表时的防误触轻提示：继续滚轮放大或点击切入俯视高清卫星图 -->
+    <button
+      v-if="nearSurface.near && !diveTarget"
+      type="button"
+      class="dive-hint glass"
+      @click="enterSatelliteDive(nearSurface)"
+    >
+      <span class="dive-hint__pulse" aria-hidden="true"></span>
+      <span class="dive-hint__body">
+        <span class="dive-hint__main">继续滚轮放大，或点击切入俯视高清卫星图</span>
+        <span class="dive-hint__meta">
+          {{ nearSurfaceCoord }}<template v-if="nearSurfaceCity"> · {{ nearSurfaceCity }}</template>
+        </span>
+      </span>
+      <svg class="dive-hint__icon" viewBox="0 0 16 16" aria-hidden="true">
+        <path d="M3 8h9M8.6 4.6 12 8l-3.4 3.4" />
+      </svg>
+    </button>
 
     <!-- 右上角：图层微开关 -->
     <div class="lab1-layers glass">
@@ -893,6 +983,16 @@ onBeforeUnmount(() => {
         <p class="dock-block__hint">拖动地球会自动暂停自转，方便手动观察。</p>
       </div>
     </section>
+
+    <!-- 俯视高清卫星近景浮层（懒加载；淡出 3D 地球与面板后全屏沉浸展现） -->
+    <Transition name="dive-fade">
+      <SatelliteDiveOverlay
+        v-if="diveTarget"
+        :lat="diveTarget.lat"
+        :lon="diveTarget.lon"
+        @exit="exitSatelliteDive"
+      />
+    </Transition>
   </div>
 </template>
 
@@ -900,6 +1000,138 @@ onBeforeUnmount(() => {
 .lab1 {
   --side-width: 380px;
   --gap: var(--space-4);
+}
+
+/* ---------- 俯冲切入俯视卫星近景：3D 地球与面板 450ms 平滑淡出 ---------- */
+.lab-globe {
+  transition:
+    opacity 450ms var(--ease-out),
+    transform 450ms var(--ease-out);
+}
+
+.lab-globe.is-diving {
+  opacity: 0;
+  transform: scale(1.06);
+  pointer-events: none;
+}
+
+.lab1-side,
+.lab1-dock,
+.lab1-layers {
+  transition: opacity 450ms var(--ease-out);
+}
+
+.lab1.is-diving .lab1-side,
+.lab1.is-diving .lab1-dock,
+.lab1.is-diving .lab1-layers {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---------- 贴近地表：防误触提示胶囊 ---------- */
+.dive-hint {
+  position: absolute;
+  z-index: var(--z-header);
+  top: var(--gap);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 32px);
+  padding: 8px 14px 8px 12px;
+  border-radius: var(--radius-pill);
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+  animation: dive-hint-in 0.28s var(--ease-out);
+  transition:
+    border-color var(--dur-fast) var(--ease-out),
+    background var(--dur-fast) var(--ease-out);
+}
+
+@keyframes dive-hint-in {
+  from {
+    opacity: 0;
+    translate: 0 -8px;
+  }
+
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
+}
+
+.dive-hint:hover,
+.dive-hint:focus-visible {
+  border-color: rgba(95, 227, 255, 0.45);
+  background: linear-gradient(180deg, rgba(18, 33, 56, 0.78), rgba(8, 15, 28, 0.86));
+}
+
+.dive-hint__pulse {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--color-cyan);
+  box-shadow: 0 0 8px rgba(95, 227, 255, 0.9);
+  animation: dive-hint-pulse 1.8s ease-in-out infinite;
+}
+
+@keyframes dive-hint-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.85);
+  }
+
+  50% {
+    opacity: 1;
+    transform: scale(1.2);
+  }
+}
+
+.dive-hint__body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.dive-hint__main {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: #f2f8ff;
+  white-space: nowrap;
+}
+
+.dive-hint__meta {
+  font-size: var(--text-xs);
+  color: var(--color-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dive-hint__icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: var(--color-cyan);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* 俯视卫星近景浮层：450ms 淡入 / 淡出 */
+.dive-fade-enter-active,
+.dive-fade-leave-active {
+  transition: opacity 450ms var(--ease-out);
+}
+
+.dive-fade-enter-from,
+.dive-fade-leave-to {
+  opacity: 0;
 }
 
 /* ---------- 右上角图层微开关 ---------- */
@@ -1660,6 +1892,22 @@ onBeforeUnmount(() => {
 
   .dock-block__row--spin {
     flex-wrap: wrap;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lab-globe,
+  .lab1-side,
+  .lab1-dock,
+  .lab1-layers,
+  .dive-fade-enter-active,
+  .dive-fade-leave-active {
+    transition: none;
+  }
+
+  .dive-hint,
+  .dive-hint__pulse {
+    animation: none;
   }
 }
 </style>

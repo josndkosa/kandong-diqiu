@@ -1063,6 +1063,8 @@ const props = withDefaults(
     viewOffsetY?: number
     /** 底部被悬浮控件占用的像素高度：计算默认缩放距离时扣除，保证球体与地轴不压进控件。默认 0 */
     fitPaddingBottom?: number
+    /** 是否开启「贴近地表提示 + 继续滚轮俯冲切入俯视卫星图」（仅实验室 1 开启，默认 false 零行为变化） */
+    enableSatelliteDive?: boolean
   }>(),
   {
     showClouds: true,
@@ -1084,6 +1086,7 @@ const props = withDefaults(
     viewOffsetX: 0,
     viewOffsetY: 0,
     fitPaddingBottom: 0,
+    enableSatelliteDive: false,
   },
 )
 
@@ -1094,6 +1097,10 @@ const emit = defineEmits<{
   'drag-start': []
   /** 点击空白处取消选中 */
   'select-clear': []
+  /** 相机贴近 / 离开地表（用于显示俯冲提示；仅 enableSatelliteDive 开启时触发） */
+  'zoom-near': [payload: { near: boolean; lat: number; lon: number }]
+  /** 在最近距离继续向内滚轮，触发切入俯视卫星近景 */
+  'satellite-dive': [payload: { lat: number; lon: number }]
 }>()
 
 /* ================= DOM 引用与状态 ================= */
@@ -1231,6 +1238,12 @@ const view = {
 let rt: GlobeRuntime | null = null
 let rafId = 0
 let alive = false
+/** 俯冲交互：贴近最小距离后继续向内滚轮的累计量（仅 enableSatelliteDive 开启时使用） */
+let diveWheelAccum = 0
+/** 当前是否已上报「贴近地表」状态 */
+let diveNearActive = false
+/** 贴近地表时经纬度节流上报时间 */
+let diveNearEmitAt = 0
 /** 拖拽状态 */
 let drag: { id: number; x: number; y: number; sx: number; sy: number; moved: boolean } | null = null
 /** hero 模式：到了这个时刻（performance.now 时间轴）才恢复自转 */
@@ -1396,6 +1409,40 @@ function updateCamera(dt: number): void {
     distance * sp * Math.cos(view.theta),
   )
   runtime.camera.lookAt(0, 0, 0)
+
+  // 贴近地表提示（仅实验室 1 开启）：<= 1.56 上报 near:true（节流），> 1.60 离开时上报 near:false
+  if (props.enableSatelliteDive) {
+    if (distance <= 1.56) {
+      const now = performance.now()
+      const first = !diveNearActive
+      if (first) diveNearActive = true
+      if (first || now - diveNearEmitAt >= 220) {
+        const center = getCenterLatLon()
+        if (center) {
+          diveNearEmitAt = now
+          emit('zoom-near', { near: true, lat: center.lat, lon: center.lon })
+        }
+      }
+    } else if (distance > 1.6 && diveNearActive) {
+      diveNearActive = false
+      const center = getCenterLatLon()
+      if (center) emit('zoom-near', { near: false, lat: center.lat, lon: center.lon })
+    }
+  }
+}
+
+/** 相机正对地表点的经纬度：latLonToVector 的严格数学逆变换 */
+function getCenterLatLon(): { lat: number; lon: number } | null {
+  const runtime = rt
+  if (!runtime) return null
+  const local = runtime.camera.position
+    .clone()
+    .normalize()
+    .applyMatrix4(runtime.spinGroup.matrixWorld.clone().invert())
+    .normalize()
+  const lat = Math.asin(clamp(local.y, -1, 1)) / DEG
+  const lon = ((((Math.atan2(local.z, -local.x) / DEG - 180) % 360) + 540) % 360) - 180
+  return { lat, lon }
 }
 
 function resetView(): void {
@@ -1417,6 +1464,20 @@ function focusLatLon(lat: number, lon: number): void {
   const delta = targetTheta - view.tTheta
   view.tTheta += Math.atan2(Math.sin(delta), Math.cos(delta))
   view.tPhi = clamp(Math.acos(clamp(world.y, -1, 1)), 0.06, Math.PI - 0.06)
+}
+
+/** 从俯视卫星近景返回：拉回安全轨道（可选重新正对刚浏览的经纬度），并防止立即误触再次俯冲 */
+function pullBackFromDive(lat?: number, lon?: number): void {
+  if (
+    typeof lat === 'number' &&
+    typeof lon === 'number' &&
+    Number.isFinite(lat) &&
+    Number.isFinite(lon)
+  ) {
+    focusLatLon(lat, lon)
+  }
+  view.tZoom = Math.min(1, 1.85 / view.fit)
+  diveWheelAccum = 0
 }
 
 /* ================= 星空闪烁开关 ================= */
@@ -2383,6 +2444,21 @@ function bindEvents(runtime: GlobeRuntime): void {
     heroResumeAt = performance.now() + HERO_RESUME_DELAY_MS
     const delta = event.deltaMode === 1 ? event.deltaY * 32 : event.deltaY
     view.tZoom = clamp(view.tZoom * Math.exp(delta * 0.0012), 1.35 / view.fit, 2.6)
+
+    // 贴近最小距离后继续向内滚轮：累计到阈值触发俯视卫星近景；向外滚轮或离开地表清零
+    if (props.enableSatelliteDive) {
+      const atMin = view.fit * view.tZoom <= 1.38
+      if (delta > 0 || !atMin) {
+        diveWheelAccum = 0
+      } else if (delta < 0) {
+        diveWheelAccum += Math.abs(delta)
+        if (diveWheelAccum >= 180) {
+          diveWheelAccum = 0
+          const center = getCenterLatLon()
+          if (center) emit('satellite-dive', { lat: center.lat, lon: center.lon })
+        }
+      }
+    }
   }
 
   canvas.addEventListener('pointerdown', onPointerDown)
@@ -2913,7 +2989,7 @@ watch(
   },
 )
 
-defineExpose({ resetView, focusLatLon })
+defineExpose({ resetView, focusLatLon, pullBackFromDive })
 </script>
 
 <template>
