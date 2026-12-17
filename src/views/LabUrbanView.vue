@@ -2,9 +2,9 @@
 /**
  * 城市空间实验室（S6 · 多城市可扩展）
  *
- * - MapLibre 底图完全本地构造：支持高清卫星 / 标准街道 / 离线矢量三底图切换，
+ * - MapLibre 底图完全本地构造：界面提供高清卫星 / 标准街道双底图切换，
  *   卫星与标准地图使用公开免 Key 的 Esri 瓦片（均基于 WGS-84）；
- *   外网不可达时静默降级为离线矢量，绝不白屏。
+ *   离线矢量仅作为外网不可达时的静默断网兜底，绝不白屏。
  * - 功能分区为教学示意多边形（WGS-84），点击分区 / 地标胶囊弹出右侧详解卡。
  * - 地租曲线、盛行风向与工业区选址联动，对应高中地理必修二《城乡空间结构》。
  */
@@ -542,7 +542,7 @@ function showCity(): void {
 function zoomToStreet(): void {
   if (!selectedZone.value || !map) return
   // 标准地图适合看全城骨架：拉近街道时自动切到高清卫星，直达清晰屋顶与街巷；
-  // 若用户主动选择离线矢量则保持离线矢量不动
+  // 断网兜底的离线矢量模式保持不变
   if (basemap.value === 'street') basemap.value = 'satellite'
   zoneOpacity.value = 22
   map.flyTo({
@@ -746,14 +746,6 @@ onBeforeUnmount(() => {
               >
                 标准地图
               </button>
-              <button
-                type="button"
-                class="seg__item"
-                :class="{ 'is-active': basemap === 'vector' }"
-                @click="basemap = 'vector'"
-              >
-                离线矢量
-              </button>
             </div>
             <div class="seg">
               <button
@@ -774,7 +766,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
             <p v-if="basemapNotice" class="satellite-note">
-              外网底图暂不可达，已切离线矢量底图
+              外网底图暂不可达，已自动启用本地示意底图
             </p>
           </section>
 
