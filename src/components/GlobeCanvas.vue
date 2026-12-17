@@ -28,6 +28,9 @@ const DEG = Math.PI / 180
 /** 实验室页面单层星空粒子数（教学页保持原样，不做视差） */
 const LAB_STAR_COUNT = 2600
 
+/** 3D 地球常驻显示的额外城市（青色标点，仍保留在 chinaCities 中供实验室 1 快捷切换） */
+const EXTRA_GLOBE_CITY_IDS = new Set(['handan', 'chengdu'])
+
 /**
  * hero 模式的三层星空：远 / 中 / 近。
  * radius 越大离相机越远；parallaxPx 是该层在鼠标视差下的最大屏幕位移（CSS 像素）。
@@ -1729,7 +1732,10 @@ function applySelection(): void {
   for (const marker of runtime.markers) {
     marker.el.classList.toggle('is-selected', marker.city.id === activeId)
   }
-  const focusCity = activeId ? chinaCities.find((city) => city.id === activeId) : undefined
+  // 邯郸 / 成都已作为常驻青色标点显示，不再叠加临时聚焦框
+  const focusCity = activeId
+    ? chinaCities.find((city) => city.id === activeId && !EXTRA_GLOBE_CITY_IDS.has(city.id))
+    : undefined
   if (runtime.focusEl) {
     runtime.focusVisible = !!focusCity
     if (focusCity) {
@@ -1805,9 +1811,15 @@ function createMarkerEl(name: string, className: string): HTMLDivElement {
 
 function buildLabels(runtime: GlobeRuntime): void {
   // 实验室 3 关闭五城标记：不建 DOM、不参与拾取，画幅更清爽
+  const globeCities = [
+    ...coreCities,
+    ...chinaCities.filter((city) => EXTRA_GLOBE_CITY_IDS.has(city.id)),
+  ]
   runtime.markers = props.showCities
-    ? coreCities.map((city) => {
-        const el = createMarkerEl(city.name, 'mk')
+    ? globeCities.map((city) => {
+        // 邯郸 / 成都：青色标点 + 文字摆左侧，与东北的「北京」、东南的「广州」错开
+        const extraClass = EXTRA_GLOBE_CITY_IDS.has(city.id) ? ' mk--urban mk--left' : ''
+        const el = createMarkerEl(city.name, `mk${extraClass}`)
         runtime.labelsHost.appendChild(el)
         return {
           city,
@@ -2046,7 +2058,12 @@ function updateLabels(): void {
     placeLabel(marker.el, p.x, p.y, opacity)
     if (opacity > 0.01) {
       blockers.push({ l: p.x - 9, t: p.y - 9, r: p.x + 9, b: p.y + 9 })
-      blockers.push({ l: p.x + 10, t: p.y - 12, r: p.x + 15 + marker.labelW, b: p.y + 12 })
+      if (marker.el.classList.contains('mk--left')) {
+        // 文字在圆点左侧（邯郸 / 成都）：避开太阳直射点标签误撞
+        blockers.push({ l: p.x - 13 - marker.labelW, t: p.y - 12, r: p.x - 13, b: p.y + 12 })
+      } else {
+        blockers.push({ l: p.x + 10, t: p.y - 12, r: p.x + 15 + marker.labelW, b: p.y + 12 })
+      }
     }
   }
 
@@ -2191,8 +2208,14 @@ function pickAt(x: number, y: number): Hit {
     const dx = x - marker.sx
     const dy = y - marker.sy
     let distance = Math.hypot(dx, dy)
-    // 标签文字区域也算可点
-    if (dx > 6 && dx < 13 + marker.labelW && Math.abs(dy) <= 12) distance = Math.min(distance, 8)
+    // 标签文字区域也算可点（mk--left 的文字在圆点左侧）
+    if (marker.el.classList.contains('mk--left')) {
+      if (-dx > 6 && -dx < 13 + marker.labelW && Math.abs(dy) <= 12) {
+        distance = Math.min(distance, 8)
+      }
+    } else if (dx > 6 && dx < 13 + marker.labelW && Math.abs(dy) <= 12) {
+      distance = Math.min(distance, 8)
+    }
     if (distance < bestDistance) {
       bestDistance = distance
       bestIndex = index
@@ -3225,6 +3248,23 @@ defineExpose({ resetView, focusLatLon, pullBackFromDive })
   font-size: var(--text-sm);
   font-weight: 500;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95), 0 0 8px rgba(0, 0, 0, 0.85);
+}
+
+/* 额外常驻城市（邯郸 / 成都）：柔和青色圆点 + 微青文字，与 5 个基准城一眼区分 */
+.globe__labels :deep(.mk--urban i) {
+  background: rgba(95, 227, 255, 0.92);
+  box-shadow: 0 0 10px rgba(95, 227, 255, 0.7);
+}
+
+.globe__labels :deep(.mk--urban span) {
+  color: #bceeff;
+}
+
+/* 文字摆在圆点左侧，与东北方向的「北京」和东南方向的「广州」零重叠 */
+.globe__labels :deep(.mk--left span) {
+  left: auto;
+  right: 13px;
+  top: -11px;
 }
 
 .globe__labels :deep(.mk.is-hover i) {
